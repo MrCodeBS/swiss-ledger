@@ -4,11 +4,13 @@ PROGRAM-ID. RETENTION-CHECK.
 
 *> How long each document should be kept. Swiss businesses must keep
 *> their records for ten years after the end of the business year
-*> (Art. 958f CO). Reads from standard input:
+*> (Art. 958f CO). Certificates and company papers have no end date,
+*> because they can't be replaced easily. Reads from standard input:
 *>   TODAY|<YYYY-MM-DD>                             first line
 *>   DOC|<number>|<YYYY-MM-DD>|<type>|<centimes>
 *> Writes one line per document, then the number of documents:
 *>   KEEP|<number>|<YYYY-12-31>    last day to keep it
+*>   ALWAYS|<number>               keep permanently
 *>   FREE|<number>                 may be deleted
 *>   END|<documents>
 *> Any wrong line ends the run with ERROR|<reason>.
@@ -43,6 +45,7 @@ COPY "FILESTAT.cpy".
    05 WS-DATE-TEXT       PIC X(12).
    05 WS-TYPE            PIC X(16).
       88 TYPE-LETTER     VALUE "LETTER".
+      88 TYPE-PERMANENT  VALUES "CERTIFICATE" "COMPANY".
    05 WS-AMOUNT-TEXT     PIC X(20).
 
 *> A date is checked as YYYYMMDD.
@@ -158,12 +161,16 @@ CHECK-DOCUMENT.
             PERFORM STOP-WITH-ERROR
     END-COMPUTE
 
-*>  A letter without an amount is not a record of a payment.
-    IF (TYPE-LETTER AND WS-AMOUNT = 0) OR WS-KEEP-NUMBER < WS-TODAY
-        DISPLAY "FREE|" FUNCTION TRIM(WS-DISP-NUMBER)
-    ELSE
-        DISPLAY "KEEP|" FUNCTION TRIM(WS-DISP-NUMBER) "|" WS-KEEP-YEAR "-12-31"
-    END-IF.
+    EVALUATE TRUE
+        WHEN TYPE-PERMANENT
+            DISPLAY "ALWAYS|" FUNCTION TRIM(WS-DISP-NUMBER)
+*>      A letter without an amount is not a record of a payment.
+        WHEN TYPE-LETTER AND WS-AMOUNT = 0
+        WHEN WS-KEEP-NUMBER < WS-TODAY
+            DISPLAY "FREE|" FUNCTION TRIM(WS-DISP-NUMBER)
+        WHEN OTHER
+            DISPLAY "KEEP|" FUNCTION TRIM(WS-DISP-NUMBER) "|" WS-KEEP-YEAR "-12-31"
+    END-EVALUATE.
 
 STOP-WITH-ERROR.
     DISPLAY "ERROR|" FUNCTION TRIM(WS-ERROR)

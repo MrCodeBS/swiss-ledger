@@ -20,7 +20,7 @@ Open the address it prints, usually http://127.0.0.1:3000. The demo uses invente
 
 - **Imports bank statements** in the ISO 20022 `CAMT.053` format (versions 04 and 08) and checks that opening balance, entries and closing balance add up.
 - **Takes whole folders.** Drop files or folders anywhere on the page, or take a photo with your phone. Bank statements and documents can be mixed.
-- **Sorts documents.** It detects the category, sender, date, amount and tags of each one. You can correct any result.
+- **Sorts documents.** It detects the category, sender, date, amount and tags of each one. You can correct any result. If the sender or date isn't in the document, it is marked "Please check" until you save it.
 - **Searches the full text** of every document. "Zurich" also finds Zürich, words can be in any order, and "quotes" find an exact phrase. Each result shows the matching line.
 - **Reads scans**, including pages scanned sideways and PDFs that mix text with scanned pages.
 - **Reads Swiss QR-bills** from photos and PDFs, so the IBAN, amount and reference come from the QR code. A printed total that differs puts the invoice on hold.
@@ -30,7 +30,7 @@ Open the address it prints, usually http://127.0.0.1:3000. The demo uses invente
 - **Looks up the company in Zefix**, the Swiss commercial register. If the number belongs to a company the invoice doesn't name, the invoice goes on hold.
 - **Lists your insurance policies**: what each one covers, the deductible, the premium, the yearly total and the last day to cancel. A policy document fills in the form, and you check it before saving.
 - **Exports a tax year** as a ZIP with transactions, totals per account and currency, balances, original files, SHA-256 checksums, and a list of payments that still have no receipt.
-- **Has a trash.** Deleted documents can be restored. Before one is deleted forever, a COBOL program checks the ten years for which Swiss businesses must keep records.
+- **Has a trash.** Deleted documents can be restored. Before one is deleted forever, a COBOL program checks the ten years for which Swiss businesses must keep records. Certificates and company papers are marked to keep permanently.
 - **Backs up every night** and shows when a backup fails. One command brings everything back.
 - **Keeps a history** of every upload, change, deletion, invoice decision, export and sign-in, and shows if someone altered it afterwards.
 

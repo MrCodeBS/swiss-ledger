@@ -33,10 +33,14 @@ export const DMS_DOC_TYPES = [
     'HEALTH',
     'EMPLOYMENT',
     'GOVERNMENT',
+    'CERTIFICATE',
+    'COMPANY',
 ] as const;
 
 export type DmsDocType = (typeof DMS_DOC_TYPES)[number];
 export type DmsDocStatus = 'A' | 'M' | 'U';
+/** A detail the app could not find in the document. */
+export type GuessedField = 'sender' | 'date';
 
 export interface DmsDocument {
     asn: number;
@@ -53,6 +57,8 @@ export interface DmsDocument {
     status: DmsDocStatus;
     sourceFile: string;
     excerpt?: string | null;
+    /** Null for documents stored before the app kept track of this. */
+    guessed?: GuessedField[] | null;
 }
 
 export interface DmsIngestResult {

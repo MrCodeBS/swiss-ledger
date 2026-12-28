@@ -17,15 +17,20 @@ test('only letters without an amount are free earlier', () => {
     assert.deepEqual([...checkRetention(docs, '2026-12-28')], [[1, null], [2, '2036-12-31'], [3, '2036-12-31']]);
 });
 
+test('certificates and company papers are always kept', () => {
+    const docs = [doc(1, '1998-07-01', 'CERTIFICATE', 0n), doc(2, '2001-03-15', 'COMPANY', 0n), doc(3, '2001-03-15', 'CONTRACT', 0n)];
+    assert.deepEqual([...checkRetention(docs, '2026-12-29')], [[1, 'always'], [2, 'always'], [3, null]]);
+});
+
 test('a date that does not exist is refused', () => {
     for (const date of ['2026-02-29', '2026-13-01', '', '01.05.2026']) assert.throws(() => checkRetention([doc(1, date)], '2026-12-28'), /date/);
     assert.throws(() => checkRetention([], '2026-02-30'), /date/);
 });
 
 test('COBOL and TypeScript agree on every retention date', { skip: !resolveBinary('retention_check') && 'needs GnuCOBOL' }, () => {
-    const types: RetentionInput['docType'][] = ['LETTER', 'INVOICE', 'TAX'];
+    const types: RetentionInput['docType'][] = ['LETTER', 'INVOICE', 'TAX', 'CERTIFICATE', 'COMPANY'];
     const docs = Array.from({ length: 300 }, (_, i) =>
-        doc(i + 1, `${2008 + (i % 20)}-${String((i % 12) + 1).padStart(2, '0')}-${String((i % 28) + 1).padStart(2, '0')}`, types[i % 3], BigInt(i % 4)),
+        doc(i + 1, `${2008 + (i % 20)}-${String((i % 12) + 1).padStart(2, '0')}-${String((i % 28) + 1).padStart(2, '0')}`, types[i % types.length], BigInt(i % 4)),
     );
     for (const today of ['2026-12-31', '2027-01-01']) {
         const result = checkRetentionWithCobol(docs, today);

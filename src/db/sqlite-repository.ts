@@ -6,7 +6,7 @@ import { invoiceIdFor } from '../dms/invoice-extractor.ts';
 import type { DmsDocStatus, DmsDocType, DmsDocument, DmsTransactionLink } from '../dms/vault.ts';
 import type { ExtractedInvoice, InvoiceDecision, RegisterStatus, TriageReason, UncheckedField } from '../domain/invoice-triage.ts';
 import type { BankId, Currency, NormalizedTransaction, ParsedStatement } from '../domain/types.ts';
-import { filterDocuments, findSnippet, foldForSearch, parseSearchTerms, toStoredText } from './document-search.ts';
+import { filterDocuments, findSnippet, foldForSearch, parseGuessed, parseSearchTerms, toStoredText } from './document-search.ts';
 import type { InsurancePolicy, PolicyKind, PremiumPeriod } from '../insurance/policy.ts';
 import type {
     DocumentInsertResult,
@@ -80,7 +80,8 @@ CREATE TABLE IF NOT EXISTS documents (
     original_path TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'A',
     excerpt TEXT,
-    deleted_at TEXT
+    deleted_at TEXT,
+    guessed TEXT
 );
 
 CREATE TABLE IF NOT EXISTS deleted_documents (
@@ -200,6 +201,9 @@ export class SqliteVaultRepository implements VaultRepository {
         }
         if (!cols.some((c) => c.name === 'deleted_at')) {
             this.db.exec('ALTER TABLE documents ADD COLUMN deleted_at TEXT;');
+        }
+        if (!cols.some((c) => c.name === 'guessed')) {
+            this.db.exec('ALTER TABLE documents ADD COLUMN guessed TEXT;');
         }
         const checkCols = this.db.prepare('PRAGMA table_info(invoice_decisions)').all() as Array<{ name: string }>;
         if (!checkCols.some((c) => c.name === 'unchecked')) {
@@ -385,8 +389,8 @@ export class SqliteVaultRepository implements VaultRepository {
         const insertStmt = db.prepare(
             `INSERT INTO documents (
                 asn, sha256, doc_date, doc_type, correspondent, currency, amount_minor,
-                qrr_reference, iban, tags_json, storage_path, original_path, status, excerpt
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                qrr_reference, iban, tags_json, storage_path, original_path, status, excerpt, guessed
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         );
 
         for (const doc of docs) {
@@ -420,6 +424,7 @@ export class SqliteVaultRepository implements VaultRepository {
                 doc.sourceFile,
                 doc.status || 'A',
                 doc.excerpt ?? null,
+                (doc.guessed ?? []).join(','),
             );
 
             insertedCount += 1;
@@ -530,7 +535,7 @@ export class SqliteVaultRepository implements VaultRepository {
 
         db.prepare(
             `UPDATE documents SET doc_type = ?, correspondent = ?, tags_json = ?, storage_path = ?,
-                doc_date = ?, currency = ?, amount_minor = ? WHERE asn = ?`,
+                doc_date = ?, currency = ?, amount_minor = ?, guessed = ? WHERE asn = ?`,
         ).run(
             nextType,
             nextSender,
@@ -539,6 +544,7 @@ export class SqliteVaultRepository implements VaultRepository {
             patch.date ?? existing.date,
             patch.currency ?? existing.currency,
             (patch.amountMinor ?? existing.amountMinor).toString(),
+            (patch.guessed ?? existing.guessed)?.join(',') ?? null,
             asn,
         );
 
@@ -799,6 +805,7 @@ interface DocRow {
     status: string;
     excerpt?: string | null;
     deleted_at?: string | null;
+    guessed?: string | null;
 }
 
 function rowToDmsDoc(row: DocRow): DmsDocument {
@@ -817,5 +824,6 @@ function rowToDmsDoc(row: DocRow): DmsDocument {
         status: row.status as DmsDocStatus,
         sourceFile: row.original_path,
         excerpt: row.excerpt ?? null,
+        guessed: parseGuessed(row.guessed),
     };
 }

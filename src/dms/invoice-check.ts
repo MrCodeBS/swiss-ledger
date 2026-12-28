@@ -12,7 +12,7 @@ import { validateSwissUidMod11 } from '../domain/swiss-validators.ts';
 import { invoiceIdFor, type InvoiceOverrides, readInvoice } from './invoice-extractor.ts';
 import type { DmsDocument } from './vault.ts';
 
-const NEVER_AN_INVOICE = new Set(['RECEIPT', 'BANK_STMT', 'EMPLOYMENT', 'CONTRACT']);
+const NEVER_AN_INVOICE = new Set(['RECEIPT', 'BANK_STMT', 'EMPLOYMENT', 'CONTRACT', 'CERTIFICATE', 'COMPANY']);
 
 /** Utility, health and insurance bills get their own category but still need checking. */
 export function needsInvoiceCheck(doc: DmsDocument, invoiceNumberFound: boolean): boolean {

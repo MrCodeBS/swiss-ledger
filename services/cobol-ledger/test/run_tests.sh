@@ -131,6 +131,13 @@ housing_out="$(printf 'FILENAME|rent.pdf\nDATE|2026-11-01\nWincasa AG Nebenkoste
 echo "$housing_out" | grep -q "CATEGORY=HOUSING"
 echo "$housing_out" | grep -q "SENDER=Wincasa AG"
 
+statutes_out="$(printf 'FILENAME|scan-02.pdf\nDATE|2026-11-15\nStatuten der Muster Beispiel GmbH\nStammkapital CHF 20000\n' | "$BIN_DIR/doc_classify")"
+echo "$statutes_out" | grep -q "CATEGORY=COMPANY"
+echo "$statutes_out" | grep -q "ARCHIVE_DIR=2026/COMPANY"
+
+diploma_out="$(printf 'FILENAME|scan-03.pdf\nDATE|2026-11-15\nZertifikat\nHans Muster hat den Kurs erfolgreich abgeschlossen\n' | "$BIN_DIR/doc_classify")"
+echo "$diploma_out" | grep -q "CATEGORY=CERTIFICATE"
+
 letter_out="$(printf 'FILENAME|note.txt\nDATE|2026-11-02\nGuten Tag Vielen Dank fuer Ihren Besuch.\n' | "$BIN_DIR/doc_classify")"
 echo "$letter_out" | grep -q "CATEGORY=LETTER"
 
@@ -259,6 +266,11 @@ FREE|2
 FREE|3
 KEEP|4|2034-12-31
 END|4' 0
+check_retention 'TODAY|2026-12-31
+DOC|1|1998-07-01|CERTIFICATE|0
+DOC|2|2001-03-15|COMPANY|0' 'ALWAYS|1
+ALWAYS|2
+END|2' 0
 check_retention 'TODAY|2026-12-31' 'END|0' 0
 check_retention 'TODAY|2026-02-29' 'ERROR|DATE' 8
 check_retention 'DOC|1|2016-01-01|INVOICE|1' 'ERROR|NO_TODAY' 8

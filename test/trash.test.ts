@@ -114,6 +114,19 @@ test('deleting forever needs a second yes while the document should be kept', as
     });
 });
 
+test('a certificate is never offered for deletion', async () => {
+    await withApp(async ({ api, upload }) => {
+        await upload('a.txt', 'Zertifikat\nHans Muster hat den Kurs am 03.02.2001 erfolgreich abgeschlossen.\n');
+        await api('DELETE', '/api/documents/1');
+        const [item] = (await api('GET', '/api/trash')).data.documents;
+        assert.deepEqual([item.docType, item.keepUntil], ['CERTIFICATE', 'always']);
+        const refused = await api('DELETE', '/api/trash/1');
+        assert.deepEqual([refused.status, refused.data.keepUntil], [409, 'always']);
+        assert.match(refused.data.error, /permanently/);
+        assert.equal((await api('DELETE', '/api/trash/1?early=yes')).status, 200);
+    });
+});
+
 test('a letter without an amount can be deleted right away', async () => {
     await withApp(async ({ api, upload }) => {
         await upload('a.txt', letter);

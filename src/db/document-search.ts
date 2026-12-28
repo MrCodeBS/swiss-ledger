@@ -1,10 +1,15 @@
-import type { DmsDocument } from '../dms/vault.ts';
+import type { DmsDocument, GuessedField } from '../dms/vault.ts';
 import { formatMinor } from '../domain/money.ts';
 import type { DocumentSearchOptions, DocumentSearchResult } from './repository.ts';
 
 const MAX_TEXT_CHARS = 500_000;
 const MAX_TERMS = 20;
 const SNIPPET_CHARS = 160;
+
+/** The guessed column holds a list such as "sender,date". */
+export function parseGuessed(value: string | null | undefined): GuessedField[] | null {
+    return value == null ? null : (value.split(',').filter(Boolean) as GuessedField[]);
+}
 
 /** PostgreSQL cannot store NUL characters, which damaged PDFs can contain. */
 export function toStoredText(text: string): string {
@@ -44,6 +49,7 @@ export function filterDocuments(
     const category = (options.category ?? '').trim().toUpperCase();
     const documents = all.filter((doc) => {
         if (category && category !== 'ALL' && doc.docType !== category) return false;
+        if (options.onlyGuessed && !doc.guessed?.length) return false;
         if (terms.length === 0) return true;
         const details = foldForSearch(
             [

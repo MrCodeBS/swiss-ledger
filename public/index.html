@@ -146,7 +146,7 @@
                                 <th scope="col">Tags</th>
                                 <th scope="col" class="num">Amount</th>
                                 <th scope="col">File</th>
-                                <th scope="col">Action</th>
+                                <th scope="col" class="edit-cell">Action</th>
                             </tr>
                         </thead>
                         <tbody id="dms-tbody"></tbody>
@@ -309,6 +309,8 @@
                                 <option value="EMPLOYMENT">Employment</option>
                                 <option value="GOVERNMENT">Government</option>
                                 <option value="CONTRACT">Contract</option>
+                                <option value="CERTIFICATE">Certificate</option>
+                                <option value="COMPANY">Company</option>
                                 <option value="BANK_STMT">Bank Statement</option>
                             </select>
                         </div>
@@ -502,6 +504,8 @@
             HEALTH: 'Health',
             EMPLOYMENT: 'Employment',
             GOVERNMENT: 'Government',
+            CERTIFICATE: 'Certificate',
+            COMPANY: 'Company',
         };
 
         const MATCH_LABELS = {
@@ -914,13 +918,13 @@
             }
         });
 
-        function renderCategoryStrip(counts) {
+        function renderCategoryStrip(counts, toCheck) {
             const strip = document.getElementById('category-strip');
             strip.innerHTML = '';
             const total = Object.values(counts || {}).reduce((a, b) => a + b, 0);
-            const entries = [['ALL', total], ...Object.entries(counts || {}).sort((a, b) => a[0].localeCompare(b[0]))];
+            const entries = [['ALL', total], ...(toCheck > 0 ? [['CHECK', toCheck]] : []), ...Object.entries(counts || {}).sort((a, b) => a[0].localeCompare(b[0]))];
             for (const [cat, count] of entries) {
-                const btn = el('button', 'seg-btn', `${CATEGORY_LABELS[cat] || cat} (${count})`);
+                const btn = el('button', 'seg-btn', `${cat === 'CHECK' ? 'Please check' : CATEGORY_LABELS[cat] || cat} (${count})`);
                 btn.type = 'button';
                 const active = activeCategory === cat;
                 btn.classList.toggle('active', active);
@@ -945,11 +949,15 @@
                 idTh.scope = 'row';
                 idTh.appendChild(el('span', 'badge badge-accent', `ASN-${String(doc.asn).padStart(6, '0')}`));
                 tr.appendChild(idTh);
-                tr.appendChild(el('td', 'mono', doc.date, 'Date'));
+                const date = el('div', 'check-note');
+                date.appendChild(el('span', 'mono', doc.date));
+                if (doc.guessed.includes('date')) date.appendChild(el('small', 'guess', 'Please check'));
+                tr.appendChild(el('td', '', undefined, 'Date')).appendChild(date);
                 tr.appendChild(el('td', '', undefined, 'Category')).appendChild(
                     el('span', 'badge', CATEGORY_LABELS[doc.docType] || doc.docType),
                 );
                 const sender = el('div', 'check-note', doc.correspondent);
+                if (doc.guessed.includes('sender')) sender.appendChild(el('small', 'guess', 'Please check'));
                 if (doc.snippet) sender.appendChild(el('small', '', doc.snippet));
                 tr.appendChild(el('td', '', undefined, 'Sender')).appendChild(sender);
                 tr.appendChild(el('td', 'mono', doc.qrrReference ? doc.qrrReference.slice(0, 16) + '...' : (doc.iban || '—'), 'Reference'));
@@ -968,7 +976,7 @@
                 editBtn.type = 'button';
                 editBtn.setAttribute('aria-label', `Edit ${doc.correspondent}, ${doc.date}`);
                 editBtn.addEventListener('click', () => openEdit(doc));
-                tr.appendChild(el('td', '', undefined, 'Action')).appendChild(editBtn);
+                tr.appendChild(el('td', 'edit-cell', undefined, 'Action')).appendChild(editBtn);
                 tbody.appendChild(tr);
             }
         }
@@ -984,7 +992,8 @@
 
         function openEdit(doc) {
             editedAsn = doc.asn;
-            editStatus.textContent = '';
+            const unsure = doc.guessed.map((field) => `the ${field}`).join(' and ');
+            editStatus.textContent = unsure ? `Not found in the document, so please check ${unsure}. Saving confirms it.` : '';
             editText.open = false;
             document.getElementById('edit-type').value = doc.docType;
             document.getElementById('edit-date').value = doc.date;
@@ -1034,13 +1043,15 @@
                 info.append(
                     el('strong', '', doc.correspondent),
                     el('div', 'mono', `ASN-${String(doc.asn).padStart(6, '0')} · ${swissDate(doc.date)} · ${doc.currency} ${doc.amountSwiss}`),
-                    el('div', 'upload-msg', doc.keepUntil ? `Keep until ${swissDate(doc.keepUntil)}` : 'No need to keep it'),
+                    el('div', 'upload-msg', doc.keepUntil === 'always' ? 'Keep permanently' : doc.keepUntil ? `Keep until ${swissDate(doc.keepUntil)}` : 'No need to keep it'),
                 );
                 const restore = el('button', 'btn', 'Restore');
                 restore.addEventListener('click', () => void changeTrash('POST', `${doc.asn}/restore`, `${doc.correspondent} is back.`));
                 const remove = el('button', 'btn', 'Delete Forever');
                 remove.addEventListener('click', () => {
-                    const advice = doc.keepUntil ? `Businesses must keep this until ${swissDate(doc.keepUntil)}. ` : '';
+                    const advice = doc.keepUntil === 'always'
+                        ? 'Papers like this should be kept permanently. '
+                        : doc.keepUntil ? `Businesses must keep this until ${swissDate(doc.keepUntil)}. ` : '';
                     if (!window.confirm(`${advice}Delete "${doc.correspondent}" and its file forever? Only an older backup would still have it.`)) return;
                     void changeTrash('DELETE', `${doc.asn}${doc.keepUntil ? '?early=yes' : ''}`, `${doc.correspondent} was deleted.`);
                 });
@@ -1123,12 +1134,18 @@
         async function refreshDocuments() {
             const params = new URLSearchParams({
                 q: activeQuery || '*',
-                category: activeCategory,
+                category: activeCategory === 'CHECK' ? 'ALL' : activeCategory,
                 sort: activeSort,
             });
+            if (activeCategory === 'CHECK') params.set('check', 'yes');
             const res = await api(`/api/dms/search?${params.toString()}`);
             const data = await res.json();
-            renderCategoryStrip(data.categoryCounts);
+            if (activeCategory === 'CHECK' && data.toCheck === 0) {
+                activeCategory = 'ALL';
+                await refreshDocuments();
+                return;
+            }
+            renderCategoryStrip(data.categoryCounts, data.toCheck);
             renderDocs(data.documents, data.totalSwiss || data.totalFormatted);
         }
 
@@ -1186,7 +1203,7 @@
                 strip.appendChild(cell);
             }
 
-            renderCategoryStrip(data.categoryCounts);
+            renderCategoryStrip(data.categoryCounts, data.toCheck);
             if (activeCategory === 'ALL' && activeQuery === '*' && activeSort === 'newest') {
                 renderDocs(data.dms.documents, data.dms.totalSwiss);
             } else {
@@ -1435,7 +1452,7 @@
                 return [`Document ${d.asn}`, d.correspondent, d.restored ? 'back from the trash' : d.duplicate ? 'already stored' : null].filter(Boolean).join(' · ');
             }
             if (['trash_document', 'restore_document', 'delete_document'].includes(action)) {
-                return [`Document ${d.asn}`, d.correspondent, d.early ? `before ${d.keepUntil}` : null].filter(Boolean).join(' · ');
+                return [`Document ${d.asn}`, d.correspondent, d.keepUntil === 'always' ? 'should be kept permanently' : d.early ? `before ${d.keepUntil}` : null].filter(Boolean).join(' · ');
             }
             if (action === 'backup_finished') return `${d.newFiles} new files`;
             if (action === 'backup_failed') return d.reason;
