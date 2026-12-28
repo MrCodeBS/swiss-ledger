@@ -9,7 +9,8 @@ User=pi
 Group=pi
 WorkingDirectory=/opt/singhglobal
 Environment=NODE_ENV=production
-Environment=HOST=0.0.0.0
+# Closed to the network. The Raspberry Pi guide shows how to connect securely.
+Environment=HOST=127.0.0.1
 Environment=PORT=3000
 # Contains APP_PASSWORD=... and is readable by root only.
 EnvironmentFile=/etc/singhglobal.env

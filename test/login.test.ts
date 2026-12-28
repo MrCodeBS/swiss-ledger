@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
-import { createServer, request } from 'node:http';
+import { createServer, type IncomingMessage, request } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -93,6 +93,25 @@ test('signing in opens a protected session and signing out ends it', async () =>
         const out = await fetch(`${base}/logout`, { method: 'POST', redirect: 'manual', headers: { cookie } });
         assert.equal(out.headers.get('location'), '/login');
         assert.equal((await fetch(`${base}/api/overview`, { headers: { cookie } })).status, 401);
+    });
+});
+
+test('signing in works behind an HTTPS proxy that keeps the public address', async () => {
+    await withApp(PASSWORD, async (base) => {
+        const send = (origin: string) =>
+            new Promise<IncomingMessage>((resolve, reject) => {
+                const req = request(`${base}/login`, {
+                    method: 'POST',
+                    headers: { host: 'pi.example.ts.net', origin, 'x-forwarded-proto': 'https' },
+                });
+                req.on('response', (res) => resolve(res.resume())).on('error', reject);
+                req.end(new URLSearchParams({ password: PASSWORD }).toString());
+            });
+
+        const res = await send('https://pi.example.ts.net');
+        assert.deepEqual([res.statusCode, res.headers.location], [303, '/']);
+        assert.match(res.headers['set-cookie']?.[0] ?? '', /; Secure$/);
+        assert.equal((await send('https://evil.example.ts.net')).statusCode, 403);
     });
 });
 

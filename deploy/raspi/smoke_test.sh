@@ -21,6 +21,14 @@ login() {
     curl -fsS -o /dev/null -c "$WORK/cookies" --data-urlencode "password=$APP_PASSWORD" "$BASE/login"
 }
 
+echo "Checking that the app is closed to the network..."
+LAN_ADDRESS="$(hostname -I | awk '{print $1}')"
+[ -n "$LAN_ADDRESS" ] || { echo "FAIL: no network address to test" >&2; exit 1; }
+if curl -s -o /dev/null --connect-timeout 5 "http://$LAN_ADDRESS:3000/health"; then
+    echo "FAIL: the app answers on $LAN_ADDRESS" >&2
+    exit 1
+fi
+
 echo "Checking that the data needs a password..."
 CODE="$(curl -s -o /dev/null -w '%{http_code}' "$BASE/api/overview")"
 [ "$CODE" = 401 ] || { echo "FAIL: expected 401 without a password, got $CODE" >&2; exit 1; }
