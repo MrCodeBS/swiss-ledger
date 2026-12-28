@@ -4,7 +4,7 @@ import { invoiceIdFor } from '../dms/invoice-extractor.ts';
 import type { DmsDocStatus, DmsDocType, DmsDocument, DmsTransactionLink } from '../dms/vault.ts';
 import type { ExtractedInvoice, InvoiceDecision, RegisterStatus, TriageReason, UncheckedField } from '../domain/invoice-triage.ts';
 import type { BankId, Currency, NormalizedTransaction, ParsedStatement } from '../domain/types.ts';
-import { filterDocuments, findSnippet, foldForSearch, parseSearchTerms, toStoredText } from './document-search.ts';
+import { filterDocuments, findSnippet, foldForSearch, parseGuessed, parseSearchTerms, toStoredText } from './document-search.ts';
 import type { InsurancePolicy, PolicyKind, PremiumPeriod } from '../insurance/policy.ts';
 import type {
     DocumentInsertResult,
@@ -132,6 +132,7 @@ export class PostgresVaultRepository implements VaultRepository {
         );
 
         await this.pool.query('ALTER TABLE documents ADD COLUMN IF NOT EXISTS deleted_at TEXT');
+        await this.pool.query('ALTER TABLE documents ADD COLUMN IF NOT EXISTS guessed TEXT');
         await this.pool.query(
             `CREATE TABLE IF NOT EXISTS deleted_documents (
                 workspace_id UUID NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
@@ -418,8 +419,8 @@ export class PostgresVaultRepository implements VaultRepository {
                 `INSERT INTO documents (
                     workspace_id, correspondent_id, document_type_id, asn, title, original_filename,
                     original_path, archive_pdfa_path, file_sha256, ocr_text, qr_iban, qr_reference,
-                    qr_amount_minor, qr_currency, due_date
-                 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+                    qr_amount_minor, qr_currency, due_date, guessed
+                 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
                  RETURNING id`,
                 [
                     ws,
@@ -437,6 +438,7 @@ export class PostgresVaultRepository implements VaultRepository {
                     doc.amountMinor.toString(),
                     doc.currency,
                     doc.date,
+                    (doc.guessed ?? []).join(','),
                 ],
             );
             const docId = inserted.rows[0].id;
@@ -586,8 +588,8 @@ export class PostgresVaultRepository implements VaultRepository {
         const updated = await pool.query<{ id: string }>(
             `UPDATE documents
              SET correspondent_id = $1, document_type_id = $2, title = $3, archive_pdfa_path = $4,
-                 due_date = $5, qr_currency = $6, qr_amount_minor = $7
-             WHERE workspace_id = $8 AND asn = $9
+                 due_date = $5, qr_currency = $6, qr_amount_minor = $7, guessed = $8
+             WHERE workspace_id = $9 AND asn = $10
              RETURNING id`,
             [
                 corrId,
@@ -597,6 +599,7 @@ export class PostgresVaultRepository implements VaultRepository {
                 patch.date ?? existing.date,
                 patch.currency ?? existing.currency,
                 (patch.amountMinor ?? existing.amountMinor).toString(),
+                (patch.guessed ?? existing.guessed)?.join(',') ?? null,
                 ws,
                 asn,
             ],
@@ -940,6 +943,7 @@ interface PgDocRow {
     archive_pdfa_path: string | null;
     original_path: string;
     deleted_at: string | null;
+    guessed: string | null;
 }
 
 function pgRowToDmsDoc(row: PgDocRow): DmsDocument {
@@ -967,5 +971,6 @@ function pgRowToDmsDoc(row: PgDocRow): DmsDocument {
         status: 'A' as DmsDocStatus,
         sourceFile: row.original_path,
         excerpt: row.ocr_text ?? null,
+        guessed: parseGuessed(row.guessed),
     };
 }

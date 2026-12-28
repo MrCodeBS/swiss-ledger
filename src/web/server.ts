@@ -14,11 +14,12 @@ import { type CompanyRegister, ZefixRegister } from '../connectors/zefix.ts';
 import { createVaultRepository, rematchAllStoredDocuments, seedRepositoryFromFixtures } from '../db/factory.ts';
 import type { DocumentSort, StoredInvoiceCheck, VaultRepository } from '../db/repository.ts';
 import { writeSortedArchiveCopy } from '../dms/archive-copy.ts';
-import { buildSortedArchivePath, classifyAndExtractDocument, isValidIsoDate } from '../dms/classifier.ts';
+import { buildSortedArchivePath, classifyAndExtractDocument, cleanFilenameStem, isValidIsoDate } from '../dms/classifier.ts';
 import { readDocumentText } from '../dms/qr-image-reader.ts';
 import { checkInvoiceDocument } from '../dms/invoice-check.ts';
 import { createScanFolder, UnreadableScan } from '../dms/scan-folder.ts';
-import { DMS_DOC_TYPES, type DmsDocType, type DmsDocument } from '../dms/vault.ts';
+import { foldAscii } from '../dms/classification-rules.ts';
+import { DMS_DOC_TYPES, type DmsDocType, type DmsDocument, type GuessedField } from '../dms/vault.ts';
 import { formatMinor, formatSwissMinor, parseDecimalToMinor } from '../domain/money.ts';
 import { buildTaxYearExport, listExportYears } from '../export/tax-year.ts';
 import { localDate } from '../domain/local-date.ts';
@@ -69,7 +70,7 @@ interface NewDocument {
 }
 
 function toSafeName(filename: string): string {
-    return basename(filename).replace(/[^A-Za-z0-9._-]/g, '_');
+    return foldAscii(basename(filename)).replace(/[^A-Za-z0-9._-]/g, '_');
 }
 
 const AUDIT_PAGE_SIZE = 200;
@@ -249,6 +250,7 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
             status: 'A',
             sourceFile: storedPath,
             excerpt: classified.excerpt,
+            guessed: classified.guessed.filter((field) => !(field === 'sender' ? fields.correspondent : fields.date)?.trim()),
         };
 
         const resInsert = await repo.insertDocuments([draftDoc]);
@@ -322,7 +324,8 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
         if (!item) return { status: 404, body: { error: 'This document is not in the trash' } };
         const { doc, keepUntil } = item;
         if (keepUntil && !early) {
-            return { status: 409, body: { error: `This document should be kept until ${keepUntil}`, keepUntil } };
+            const howLong = keepUntil === 'always' ? 'permanently' : `until ${keepUntil}`;
+            return { status: 409, body: { error: `This document should be kept ${howLong}`, keepUntil } };
         }
         // Files first: if this fails, the document stays in the trash and can be deleted again.
         removeInside(join(vaultDir, 'originals'), doc.sourceFile);
@@ -347,6 +350,36 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
                 : '';
             if (closing) return;
             await repo.saveDocumentText(doc.asn, text);
+        }
+    }
+
+    /** Notes which details are guesses in documents that were uploaded to an older version. */
+    async function markOldGuesses(): Promise<void> {
+        const old = (await repo.searchDocuments('')).documents.filter((doc) => doc.guessed === null);
+        if (old.length === 0) return;
+        const edits = (await repo.listAuditEntries())
+            .filter((e) => e.action === 'update_document_metadata')
+            .map((e) => JSON.parse(e.details) as { asn: number; changes?: { date?: unknown; correspondent?: unknown } });
+        const typedDates = new Set(edits.filter((e) => e.changes?.date).map((e) => e.asn));
+        const typedSenders = new Set(edits.filter((e) => e.changes?.correspondent).map((e) => e.asn));
+        for (const { asn, sha256, sourceFile } of old) {
+            const text = (await repo.getDocumentText(asn)) ?? '';
+            await inOrder(async () => {
+                if (closing) return;
+                const doc = await repo.getDocumentByAsn(asn);
+                if (!doc || doc.guessed !== null) return;
+                const guessed: GuessedField[] = [];
+                const stored = basename(sourceFile);
+                const prefix = `${sha256.slice(0, 12)}_`;
+                if (stored.startsWith(prefix)) {
+                    const filename = stored.slice(prefix.length);
+                    const found = classifyAndExtractDocument({ filename, text, rawBytes: Buffer.from(text) });
+                    const senderGuessed = found.guessed.includes('sender') || doc.correspondent === cleanFilenameStem(filename);
+                    if (senderGuessed && !typedSenders.has(asn)) guessed.push('sender');
+                    if (found.guessed.includes('date') && !typedDates.has(asn)) guessed.push('date');
+                }
+                await repo.updateDocumentMetadata(asn, { guessed });
+            });
         }
     }
 
@@ -380,7 +413,11 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
                     }
                 }
                 // In the background: many scans can take minutes.
-                void readMissingTexts().catch((err) => console.warn('Some documents are not searchable yet:', err));
+                void readMissingTexts()
+                    .then(markOldGuesses)
+                    .catch((err) => {
+                        if (!closing) console.warn('Some older documents were not read completely:', err);
+                    });
             })();
         }
         return initPromise;
@@ -484,7 +521,8 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
                 const q = url.searchParams.get('q') ?? '*';
                 const category = url.searchParams.get('category') ?? 'ALL';
                 const sort = normalizeSort(url.searchParams.get('sort'));
-                const search = await repo.searchDocuments(q, { category, sort });
+                const onlyGuessed = url.searchParams.get('check') === 'yes';
+                const search = await repo.searchDocuments(q, { category, sort, onlyGuessed });
                 const categoryCounts = await repo.listCategoryCounts();
                 sendJson(res, 200, {
                     brand: 'SINGH GLOBAL',
@@ -492,6 +530,7 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
                     category: category.toUpperCase(),
                     sort,
                     categoryCounts,
+                    toCheck: (await repo.searchDocuments('', { onlyGuessed: true })).documents.length,
                     totalFormatted: formatMinor(search.totalMinor),
                     totalSwiss: formatSwissMinor(search.totalMinor),
                     documents: search.documents.map((d) => ({ ...serializeDocument(d), snippet: search.snippets.get(d.asn) ?? null })),
@@ -522,6 +561,7 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
                     totalLiquiditySwiss: formatSwissMinor(totalLiquidityMinor),
                     exportYears: await listExportYears(repo),
                     categoryCounts,
+                    toCheck: search.documents.filter((d) => d.guessed?.length).length,
                     accounts: accounts.map((a) => ({
                         bankId: a.bankId,
                         iban: a.iban,
@@ -700,6 +740,8 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
                     amountMinor: nextAmount,
                     tags: nextTags,
                     storagePath: newStoragePath,
+                    // A detail counts as confirmed once someone has saved it.
+                    guessed: existing.guessed?.filter((field) => !(field === 'sender' ? body.correspondent : body.date)?.trim()),
                 });
                 const changes: Record<string, [unknown, unknown]> = {};
                 if (nextType !== existing.docType) changes.docType = [existing.docType, nextType];
@@ -969,6 +1011,7 @@ function serializeDocument(d: DmsDocument) {
         tags: d.tags,
         storagePath: d.storagePath,
         excerpt: d.excerpt ?? null,
+        guessed: d.guessed ?? [],
     };
 }
 

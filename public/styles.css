@@ -436,6 +436,13 @@ tbody th {
     color: var(--ink);
 }
 
+/* Edit stays in view while the rest of the table scrolls. */
+.edit-cell {
+    position: sticky;
+    inset-inline-end: 0;
+    background: var(--surface);
+}
+
 td {
     padding: 9px 8px;
     border-bottom: 1px solid var(--line);
@@ -472,6 +479,11 @@ tr:last-child td {
         position: static;
         background: var(--surface-2);
         border-bottom: 1px solid var(--line);
+    }
+
+    .edit-cell {
+        position: static;
+        background: none;
     }
 
     tbody td {
@@ -850,6 +862,15 @@ dialog::backdrop {
     margin-top: 2px;
     color: var(--ink-2);
     font-size: 0.75rem;
+}
+
+.check-note .mono {
+    white-space: nowrap;
+}
+
+.check-note .guess {
+    color: var(--warn);
+    font-weight: 600;
 }
 
 .document-text {

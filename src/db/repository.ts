@@ -1,5 +1,5 @@
 import type { AuditEntry } from '../audit/audit-log.ts';
-import type { DmsDocType, DmsDocument, DmsTransactionLink } from '../dms/vault.ts';
+import type { DmsDocType, DmsDocument, DmsTransactionLink, GuessedField } from '../dms/vault.ts';
 import type { ExtractedInvoice, InvoiceDecision, RegisterStatus, TriageReason, UncheckedField } from '../domain/invoice-triage.ts';
 import type { BankId, Currency, NormalizedTransaction, ParsedStatement } from '../domain/types.ts';
 import type { InsurancePolicy } from '../insurance/policy.ts';
@@ -9,6 +9,8 @@ export type DocumentSort = 'newest' | 'sender' | 'category' | 'amount';
 export interface DocumentSearchOptions {
     category?: string;
     sort?: DocumentSort;
+    /** Only documents with a sender or date that still needs a look. */
+    onlyGuessed?: boolean;
 }
 
 export interface DocumentSearchResult {
@@ -26,6 +28,7 @@ export interface DocumentMetadataPatch {
     amountMinor?: bigint;
     tags?: string[];
     storagePath?: string;
+    guessed?: GuessedField[];
 }
 
 export interface StoredAccount {
