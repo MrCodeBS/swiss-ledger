@@ -1,0 +1,22 @@
+{
+  "name": "singhglobal",
+  "version": "0.2.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "description": "Singh Global — Swiss multi-bank CAMT.053 aggregator, GnuCOBOL COMP-3 core ledger, and Paperless-style DMS",
+  "scripts": {
+    "test": "node --test test/*.test.ts",
+    "ingest": "node src/cli/ingest.ts fixtures/bank-imports fixtures/emails",
+    "dms": "node src/cli/dms.ts fixtures/dms-inbox fixtures/bank-imports",
+    "gen:cobol-rules": "node src/cli/gen-cobol-rules.ts",
+    "web": "node src/web/server.ts",
+    "demo": "node src/cli/demo.ts"
+  },
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "optionalDependencies": {
+    "pg": "^8.16.0"
+  }
+}

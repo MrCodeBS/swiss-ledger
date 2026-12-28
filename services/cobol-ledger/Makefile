@@ -1,0 +1,30 @@
+COBC ?= cobc
+COBOL_FLAGS = -x -free -O2 -Wall -I copybooks
+BIN_DIR = bin
+
+.PHONY: all build install test clean
+
+all: build
+
+build:
+	mkdir -p $(BIN_DIR)
+	$(COBC) $(COBOL_FLAGS) -o $(BIN_DIR)/qr_mod10 src/qr_mod10.cbl
+	$(COBC) $(COBOL_FLAGS) -o $(BIN_DIR)/ledger_rollup src/ledger_rollup.cbl
+	$(COBC) $(COBOL_FLAGS) -o $(BIN_DIR)/batch_settle src/batch_settle.cbl
+	$(COBC) $(COBOL_FLAGS) -o $(BIN_DIR)/invoice_triage src/invoice_triage.cbl
+	$(COBC) $(COBOL_FLAGS) -o $(BIN_DIR)/dms_catalog src/dms_catalog.cbl
+	$(COBC) $(COBOL_FLAGS) -o $(BIN_DIR)/doc_classify src/doc_classify.cbl
+
+install: build
+	install -m 0755 $(BIN_DIR)/qr_mod10 /usr/local/bin/qr_mod10
+	install -m 0755 $(BIN_DIR)/ledger_rollup /usr/local/bin/ledger_rollup
+	install -m 0755 $(BIN_DIR)/batch_settle /usr/local/bin/batch_settle
+	install -m 0755 $(BIN_DIR)/invoice_triage /usr/local/bin/invoice_triage
+	install -m 0755 $(BIN_DIR)/dms_catalog /usr/local/bin/dms_catalog
+	install -m 0755 $(BIN_DIR)/doc_classify /usr/local/bin/doc_classify
+
+test: build
+	bash test/run_tests.sh
+
+clean:
+	rm -rf $(BIN_DIR)

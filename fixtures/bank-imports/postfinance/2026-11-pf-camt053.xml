@@ -1,0 +1,118 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.08">
+  <BkToCstmrStmt>
+    <GrpHdr>
+      <MsgId>PF-202611-STMT-001</MsgId>
+      <CreDtTm>2026-11-30T21:40:00+01:00</CreDtTm>
+    </GrpHdr>
+    <Stmt>
+      <Id>202611-PF-001</Id>
+      <CreDtTm>2026-11-30T21:40:00+01:00</CreDtTm>
+      <Acct>
+        <Id>
+          <IBAN>CH3909000000123456789</IBAN>
+        </Id>
+        <Ccy>CHF</Ccy>
+        <Svcr>
+          <FinInstnId>
+            <BICFI>POFICHBEXXX</BICFI>
+            <Nm>PostFinance AG</Nm>
+          </FinInstnId>
+        </Svcr>
+      </Acct>
+      <Bal>
+        <Tp>
+          <CdOrPrtry>
+            <Cd>OPBD</Cd>
+          </CdOrPrtry>
+        </Tp>
+        <Amt Ccy="CHF">1950.45</Amt>
+        <CdtDbtInd>CRDT</CdtDbtInd>
+        <Dt>
+          <Dt>2026-11-01</Dt>
+        </Dt>
+      </Bal>
+      <Bal>
+        <Tp>
+          <CdOrPrtry>
+            <Cd>CLBD</Cd>
+          </CdOrPrtry>
+        </Tp>
+        <Amt Ccy="CHF">1449.85</Amt>
+        <CdtDbtInd>CRDT</CdtDbtInd>
+        <Dt>
+          <Dt>2026-11-30</Dt>
+        </Dt>
+      </Bal>
+      <Ntry>
+        <NtryRef>PF-20261106-11</NtryRef>
+        <Amt Ccy="CHF">88.00</Amt>
+        <CdtDbtInd>DBIT</CdtDbtInd>
+        <Sts>
+          <Cd>BOOK</Cd>
+        </Sts>
+        <BookgDt>
+          <Dt>2026-11-06</Dt>
+        </BookgDt>
+        <ValDt>
+          <Dt>2026-11-06</Dt>
+        </ValDt>
+        <AcctSvcrRef>PF-REF-20261106-7001</AcctSvcrRef>
+        <NtryDtls>
+          <TxDtls>
+            <RltdPties>
+              <Cdtr>
+                <Nm>SBB CFF FFS</Nm>
+              </Cdtr>
+            </RltdPties>
+            <RmtInf>
+              <Ustrd>SBB Mobile Ticket Zürich-Bern</Ustrd>
+            </RmtInf>
+          </TxDtls>
+        </NtryDtls>
+      </Ntry>
+      <Ntry>
+        <NtryRef>PF-20261112-12</NtryRef>
+        <Amt Ccy="CHF">412.60</Amt>
+        <CdtDbtInd>DBIT</CdtDbtInd>
+        <Sts>
+          <Cd>BOOK</Cd>
+        </Sts>
+        <BookgDt>
+          <Dt>2026-11-12</Dt>
+        </BookgDt>
+        <ValDt>
+          <Dt>2026-11-12</Dt>
+        </ValDt>
+        <AcctSvcrRef>PF-REF-20261112-7045</AcctSvcrRef>
+        <NtryDtls>
+          <TxDtls>
+            <RltdPties>
+              <Cdtr>
+                <Nm>Helsana Versicherungen AG</Nm>
+              </Cdtr>
+              <CdtrAcct>
+                <Id>
+                  <IBAN>CH6430005228456789012</IBAN>
+                </Id>
+              </CdtrAcct>
+            </RltdPties>
+            <RmtInf>
+              <Ustrd>Prämienrechnung 11/2026</Ustrd>
+              <Strd>
+                <CdtrRefInf>
+                  <Tp>
+                    <CdOrPrtry>
+                      <Cd>QRR</Cd>
+                    </CdOrPrtry>
+                  </Tp>
+                  <Ref>310000000000000000001234566</Ref>
+                </CdtrRefInf>
+              </Strd>
+            </RmtInf>
+          </TxDtls>
+        </NtryDtls>
+      </Ntry>
+    </Stmt>
+  </BkToCstmrStmt>
+</Document>

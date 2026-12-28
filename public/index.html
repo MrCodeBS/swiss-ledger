@@ -1,0 +1,707 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="swiss">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <script>
+        (function () {
+            var DARK_THEMES = { 'swiss-dark': true, 'blue-dark': true, 'classic': true };
+            var theme = 'swiss';
+            try { theme = localStorage.getItem('sg-theme') || 'swiss'; } catch (_) {}
+            document.documentElement.setAttribute('data-theme', theme);
+            var meta = document.querySelector('meta[name="color-scheme"]');
+            if (meta) { meta.content = DARK_THEMES[theme] ? 'dark' : 'light'; }
+        })();
+    </script>
+    <title>Singh Global — Finance &amp; Documents</title>
+    <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+    <div class="shell">
+        <header class="masthead">
+            <div class="brand-block">
+                <img class="brand-mark" src="/assets/singh-global-logo.png" alt="Singh Global" />
+                <div>
+                    <span class="eyebrow eyebrow-accent">SINGH GLOBAL</span>
+                    <h1 class="page-title">Finance &amp; Documents</h1>
+                </div>
+            </div>
+            <div class="masthead-controls" style="gap: 10px;">
+                <button type="button" class="btn btn-primary" id="open-upload-btn" command="show-modal" commandfor="upload-dialog">Upload</button>
+                <div class="seg-group" role="group" aria-label="Theme">
+                    <button type="button" class="seg-btn active" aria-pressed="true" data-theme-pick="swiss">Swiss</button>
+                    <button type="button" class="seg-btn" aria-pressed="false" data-theme-pick="swiss-dark">Dark</button>
+                    <button type="button" class="seg-btn" aria-pressed="false" data-theme-pick="blue">Blue</button>
+                    <button type="button" class="seg-btn" aria-pressed="false" data-theme-pick="blue-dark">Blue Dark</button>
+                    <button type="button" class="seg-btn" aria-pressed="false" data-theme-pick="classic">Classic</button>
+                </div>
+            </div>
+        </header>
+
+        <section class="kpi-band" aria-label="Summary">
+            <div class="kpi">
+                <span class="card-title">TOTAL BALANCE</span>
+                <div class="kpi-value" id="kpi-liquidity">—</div>
+                <div class="kpi-note" id="kpi-accounts-note">3 accounts</div>
+            </div>
+            <div class="kpi">
+                <span class="card-title">DOCUMENTS</span>
+                <div class="kpi-value" id="kpi-dms-count">—</div>
+                <div class="kpi-note" id="kpi-dms-volume">—</div>
+            </div>
+            <div class="kpi">
+                <span class="card-title">MATCHED</span>
+                <div class="kpi-value" id="kpi-matched">—</div>
+                <div class="kpi-note">Linked to bank entries</div>
+            </div>
+            <div class="kpi">
+                <span class="card-title">INVOICE CHECKS</span>
+                <div class="kpi-value" id="kpi-vetoes">—</div>
+                <div class="kpi-note" id="kpi-approved-note">—</div>
+            </div>
+        </section>
+
+        <div class="tabs" role="tablist" aria-label="Sections">
+            <button type="button" class="tab" role="tab" aria-selected="true" tabindex="0" data-tab="all">Overview</button>
+            <button type="button" class="tab" role="tab" aria-selected="false" tabindex="-1" data-tab="accounts">Accounts</button>
+            <button type="button" class="tab" role="tab" aria-selected="false" tabindex="-1" data-tab="dms">Documents</button>
+            <button type="button" class="tab" role="tab" aria-selected="false" tabindex="-1" data-tab="matches">Matches</button>
+            <button type="button" class="tab" role="tab" aria-selected="false" tabindex="-1" data-tab="triage">Checks</button>
+        </div>
+
+        <main class="panels">
+            <section class="panel" data-panel="accounts">
+                <div class="panel-head">
+                    <span class="card-title" id="accounts-heading">ACCOUNTS</span>
+                    <form class="export-form hidden" id="export-form">
+                        <select class="sort-select" id="export-year" aria-label="Tax year"></select>
+                        <button type="submit" class="btn">Tax Export</button>
+                    </form>
+                </div>
+                <div class="accounts-strip" id="accounts-strip"></div>
+            </section>
+
+            <section class="panel" data-panel="dms">
+                <div class="panel-head">
+                    <div>
+                        <span class="card-title" id="documents-heading">DOCUMENTS</span>
+                        <div class="mono" id="dms-summary" style="font-size: 0.78rem; color: var(--ink-2); margin-top: 4px;"></div>
+                    </div>
+                    <form class="search-form" id="dms-search-form">
+                        <input type="text" id="dms-query" aria-label="Search documents" placeholder="Search sender, tags, text..." />
+                        <button type="submit">Filter</button>
+                    </form>
+                </div>
+
+                <div class="dropzone" id="auto-dropzone">
+                    <span class="dropzone-text">Drop letters, invoices, or PDFs to sort automatically</span>
+                    <div>
+                        <input type="file" id="quick-drop-input" multiple accept=".pdf,.png,.jpg,.jpeg,.spc,.txt,.eml,.md" hidden />
+                        <button type="button" class="btn" id="quick-drop-btn">Choose Files</button>
+                    </div>
+                </div>
+                <div class="sort-results" id="sort-results" role="status" aria-live="polite"></div>
+
+                <div class="filter-toolbar">
+                    <div class="category-strip" id="category-strip" role="group" aria-label="Category filter"></div>
+                    <select id="dms-sort" class="sort-select" aria-label="Sort documents">
+                        <option value="newest">Sort: Newest</option>
+                        <option value="amount">Sort: Amount</option>
+                        <option value="sender">Sort: Sender</option>
+                        <option value="category">Sort: Category</option>
+                    </select>
+                </div>
+
+                <div tabindex="0" role="region" aria-labelledby="documents-heading" class="table-wrapper">
+                    <table>
+                        <thead>
+                            <tr>
+                                <th scope="col">ID</th>
+                                <th scope="col">Date</th>
+                                <th scope="col">Category</th>
+                                <th scope="col">Sender</th>
+                                <th scope="col">Reference</th>
+                                <th scope="col">Tags</th>
+                                <th scope="col" class="num">Amount</th>
+                                <th scope="col">File</th>
+                            </tr>
+                        </thead>
+                        <tbody id="dms-tbody"></tbody>
+                    </table>
+                </div>
+            </section>
+
+            <div class="two-col">
+                <section class="panel" data-panel="matches">
+                    <div class="panel-head">
+                        <span class="card-title" id="matches-heading">MATCHED ENTRIES</span>
+                    </div>
+                    <div tabindex="0" role="region" aria-labelledby="matches-heading" class="table-wrapper">
+                        <table>
+                            <thead>
+                                <tr>
+                                    <th scope="col">Document</th>
+                                    <th scope="col">Account</th>
+                                    <th scope="col">Bank Ref</th>
+                                    <th scope="col">Match</th>
+                                </tr>
+                            </thead>
+                            <tbody id="matches-tbody"></tbody>
+                        </table>
+                    </div>
+                </section>
+
+                <section class="panel" data-panel="triage">
+                    <div class="panel-head">
+                        <span class="card-title" id="checks-heading">INVOICE CHECKS</span>
+                    </div>
+                    <div tabindex="0" role="region" aria-labelledby="checks-heading" class="table-wrapper">
+                        <table>
+                            <thead>
+                                <tr>
+                                    <th scope="col">Invoice</th>
+                                    <th scope="col">Status</th>
+                                    <th scope="col">Note</th>
+                                    <th scope="col">Action</th>
+                                </tr>
+                            </thead>
+                            <tbody id="triage-tbody"></tbody>
+                        </table>
+                    </div>
+                </section>
+            </div>
+        </main>
+
+        <footer class="footer">
+            <span>Singh Global</span>
+            <span class="mono">2026</span>
+        </footer>
+    </div>
+
+    <dialog id="upload-dialog" closedby="any" aria-labelledby="upload-dialog-title">
+        <div class="dialog-head">
+            <h2 id="upload-dialog-title">Upload File</h2>
+            <button type="button" class="btn" id="close-upload-btn" command="close" commandfor="upload-dialog">Close</button>
+        </div>
+        <form id="upload-form">
+            <div class="dialog-body">
+                <div class="seg-group" role="group" aria-label="Upload type">
+                    <button type="button" class="seg-btn active" aria-pressed="true" data-upload-mode="document" autofocus>Document</button>
+                    <button type="button" class="seg-btn" aria-pressed="false" data-upload-mode="statement">Bank Statement</button>
+                </div>
+
+                <div class="field">
+                    <label for="upload-file">File</label>
+                    <input type="file" id="upload-file" required accept=".pdf,.png,.jpg,.jpeg,.spc,.txt,.eml,.xml" />
+                </div>
+
+                <div id="statement-fields" class="hidden">
+                    <div class="field">
+                        <label for="upload-bank">Bank</label>
+                        <select id="upload-bank">
+                            <option value="zkb">ZKB</option>
+                            <option value="ubs">UBS</option>
+                            <option value="postfinance">PostFinance</option>
+                            <option value="raiffeisen">Raiffeisen</option>
+                            <option value="valiant">Valiant</option>
+                        </select>
+                    </div>
+                </div>
+
+                <div id="document-fields" class="dialog-body" style="padding: 0;">
+                    <div class="upload-msg">Leave fields blank to auto-detect category, sender, date, amount, and tags.</div>
+                    <div class="field-row">
+                        <div class="field">
+                            <label for="doc-type">Category (optional)</label>
+                            <select id="doc-type">
+                                <option value="">Auto-detect</option>
+                                <option value="INVOICE">Invoice</option>
+                                <option value="RECEIPT">Receipt</option>
+                                <option value="LETTER">Letter</option>
+                                <option value="TAX">Tax</option>
+                                <option value="INSURANCE">Insurance</option>
+                                <option value="UTILITIES">Utilities</option>
+                                <option value="HOUSING">Housing</option>
+                                <option value="HEALTH">Health</option>
+                                <option value="EMPLOYMENT">Employment</option>
+                                <option value="GOVERNMENT">Government</option>
+                                <option value="CONTRACT">Contract</option>
+                                <option value="BANK_STMT">Bank Statement</option>
+                            </select>
+                        </div>
+                        <div class="field">
+                            <label for="doc-date">Date (optional)</label>
+                            <input type="date" id="doc-date" />
+                        </div>
+                    </div>
+                    <div class="field">
+                        <label for="doc-correspondent">Sender (optional)</label>
+                        <input type="text" id="doc-correspondent" placeholder="Auto-detected from content" />
+                    </div>
+                    <div class="field-row">
+                        <div class="field">
+                            <label for="doc-amount">Amount (optional)</label>
+                            <input type="text" id="doc-amount" placeholder="Auto-detected" />
+                        </div>
+                        <div class="field">
+                            <label for="doc-currency">Currency (optional)</label>
+                            <select id="doc-currency">
+                                <option value="">Auto</option>
+                                <option value="CHF">CHF</option>
+                                <option value="EUR">EUR</option>
+                                <option value="USD">USD</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div class="field">
+                        <label for="doc-tags">Extra Tags (optional)</label>
+                        <input type="text" id="doc-tags" placeholder="e.g. important, zurich" />
+                    </div>
+                </div>
+
+                <div class="upload-msg" id="upload-status" role="status" aria-live="polite"></div>
+            </div>
+            <div class="dialog-foot">
+                <button type="button" class="btn" id="cancel-upload-btn">Cancel</button>
+                <button type="submit" class="btn btn-primary" id="submit-upload-btn">Save</button>
+            </div>
+        </form>
+    </dialog>
+
+    <script>
+        const DARK_THEMES = { 'swiss-dark': true, 'blue-dark': true, 'classic': true };
+
+        const CATEGORY_LABELS = {
+            ALL: 'All',
+            INVOICE: 'Invoice',
+            RECEIPT: 'Receipt',
+            BANK_STMT: 'Statement',
+            TAX: 'Tax',
+            CONTRACT: 'Contract',
+            LETTER: 'Letter',
+            INSURANCE: 'Insurance',
+            UTILITIES: 'Utilities',
+            HOUSING: 'Housing',
+            HEALTH: 'Health',
+            EMPLOYMENT: 'Employment',
+            GOVERNMENT: 'Government',
+        };
+
+        const MATCH_LABELS = {
+            EXACT_QRR: 'QR Reference',
+            AMOUNT_DATE: 'Amount & Date',
+        };
+
+        const REASON_LABELS = {
+            OK: 'Valid',
+            INVALID_IBAN: 'Invalid IBAN',
+            INVALID_UID: 'Invalid UID',
+            INVALID_QRR: 'Invalid QR reference',
+            VAT_MATH_MISMATCH: 'Total mismatch',
+            QR_TEXT_MISMATCH: 'QR mismatch',
+            DUE_BEFORE_ISSUE: 'Invalid dates',
+            BLACKLISTED: 'Blocked sender',
+            DUPLICATE_INVOICE: 'Duplicate',
+        };
+
+        let activeCategory = 'ALL';
+        let activeSort = 'newest';
+        let activeQuery = '*';
+
+        function el(tag, className, text, label) {
+            const node = document.createElement(tag);
+            if (className) node.className = className;
+            if (text !== undefined) node.textContent = text;
+            if (label) node.setAttribute('data-label', label);
+            return node;
+        }
+
+        function applyTheme(theme) {
+            document.documentElement.setAttribute('data-theme', theme);
+            const meta = document.querySelector('meta[name="color-scheme"]');
+            if (meta) {
+                meta.content = DARK_THEMES[theme] ? 'dark' : 'light';
+            }
+            try { localStorage.setItem('sg-theme', theme); } catch (_) {}
+            for (const btn of document.querySelectorAll('[data-theme-pick]')) {
+                const active = btn.getAttribute('data-theme-pick') === theme;
+                btn.classList.toggle('active', active);
+                btn.setAttribute('aria-pressed', String(active));
+            }
+        }
+
+        applyTheme(document.documentElement.getAttribute('data-theme') || 'swiss');
+
+        window.addEventListener('storage', (ev) => {
+            if (ev.key === 'sg-theme' && ev.newValue) {
+                applyTheme(ev.newValue);
+            }
+        });
+
+        for (const btn of document.querySelectorAll('[data-theme-pick]')) {
+            btn.addEventListener('click', () => applyTheme(btn.getAttribute('data-theme-pick')));
+        }
+
+        const tabs = Array.from(document.querySelectorAll('[role="tab"]'));
+
+        function selectTab(targetTab, focusTab) {
+            const target = targetTab.getAttribute('data-tab');
+            for (const tab of tabs) {
+                const isSelected = tab === targetTab;
+                tab.setAttribute('aria-selected', String(isSelected));
+                tab.tabIndex = isSelected ? 0 : -1;
+            }
+            for (const panel of document.querySelectorAll('[data-panel]')) {
+                const name = panel.getAttribute('data-panel');
+                panel.classList.toggle('hidden', target !== 'all' && name !== target);
+            }
+            targetTab.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+            if (focusTab) {
+                targetTab.focus();
+            }
+        }
+
+        for (let i = 0; i < tabs.length; i += 1) {
+            const tabBtn = tabs[i];
+            tabBtn.addEventListener('click', () => selectTab(tabBtn, false));
+            tabBtn.addEventListener('keydown', (ev) => {
+                let nextIdx = -1;
+                if (ev.key === 'ArrowRight') nextIdx = (i + 1) % tabs.length;
+                else if (ev.key === 'ArrowLeft') nextIdx = (i - 1 + tabs.length) % tabs.length;
+                else if (ev.key === 'Home') nextIdx = 0;
+                else if (ev.key === 'End') nextIdx = tabs.length - 1;
+                if (nextIdx >= 0) {
+                    ev.preventDefault();
+                    selectTab(tabs[nextIdx], true);
+                }
+            });
+        }
+
+        const uploadDialog = document.getElementById('upload-dialog');
+        if (!('commandForElement' in HTMLButtonElement.prototype)) {
+            document.getElementById('open-upload-btn').addEventListener('click', () => uploadDialog.showModal());
+            document.getElementById('close-upload-btn').addEventListener('click', () => uploadDialog.close());
+        }
+        document.getElementById('cancel-upload-btn').addEventListener('click', () => uploadDialog.close());
+
+        if (!('closedBy' in HTMLDialogElement.prototype)) {
+            const outside = (e) => {
+                const r = uploadDialog.getBoundingClientRect();
+                return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+            };
+            let pressedOutside = false;
+            uploadDialog.addEventListener('pointerdown', (e) => { pressedOutside = outside(e); });
+            uploadDialog.addEventListener('pointerup', (e) => { if (pressedOutside && outside(e)) uploadDialog.close(); });
+        }
+
+        uploadDialog.addEventListener('close', () => {
+            uploadDialog.returnValue = '';
+        });
+
+        let uploadMode = 'document';
+        for (const modeBtn of document.querySelectorAll('[data-upload-mode]')) {
+            modeBtn.addEventListener('click', () => {
+                uploadMode = modeBtn.getAttribute('data-upload-mode');
+                for (const b of document.querySelectorAll('[data-upload-mode]')) {
+                    const active = b === modeBtn;
+                    b.classList.toggle('active', active);
+                    b.setAttribute('aria-pressed', String(active));
+                }
+                document.getElementById('document-fields').classList.toggle('hidden', uploadMode !== 'document');
+                document.getElementById('statement-fields').classList.toggle('hidden', uploadMode !== 'statement');
+            });
+        }
+
+        function readFileBase64(file) {
+            return new Promise((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onload = () => {
+                    const result = String(reader.result || '');
+                    const comma = result.indexOf(',');
+                    resolve(comma >= 0 ? result.slice(comma + 1) : result);
+                };
+                reader.onerror = () => reject(new Error('Failed to read file'));
+                reader.readAsDataURL(file);
+            });
+        }
+
+        async function uploadFilesAutomatically(fileList) {
+            const resultsEl = document.getElementById('sort-results');
+            resultsEl.innerHTML = '';
+            for (const file of Array.from(fileList)) {
+                try {
+                    const contentBase64 = await readFileBase64(file);
+                    const res = await fetch('/api/upload/document', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ filename: file.name, contentBase64 }),
+                    });
+                    const data = await res.json();
+                    if (!res.ok) throw new Error(data.error || 'Failed');
+                    const asn = `ASN-${String(data.document.asn).padStart(6, '0')}`;
+                    const line = data.duplicate
+                        ? `${file.name} — already archived (${asn})`
+                        : `${file.name} -> ${CATEGORY_LABELS[data.document.docType] || data.document.docType} · ${data.document.correspondent} · ${asn}`;
+                    resultsEl.appendChild(el('div', '', line));
+                } catch (err) {
+                    resultsEl.appendChild(el('div', '', `${file.name} — ${err instanceof Error ? err.message : 'Error'}`));
+                }
+            }
+            await loadOverview();
+        }
+
+        const dropzone = document.getElementById('auto-dropzone');
+        const quickInput = document.getElementById('quick-drop-input');
+        document.getElementById('quick-drop-btn').addEventListener('click', () => quickInput.click());
+        quickInput.addEventListener('change', () => {
+            if (quickInput.files && quickInput.files.length > 0) {
+                void uploadFilesAutomatically(quickInput.files);
+                quickInput.value = '';
+            }
+        });
+        for (const evName of ['dragenter', 'dragover']) {
+            dropzone.addEventListener(evName, (ev) => {
+                ev.preventDefault();
+                dropzone.classList.add('drag-active');
+            });
+        }
+        for (const evName of ['dragleave', 'drop']) {
+            dropzone.addEventListener(evName, (ev) => {
+                ev.preventDefault();
+                dropzone.classList.remove('drag-active');
+            });
+        }
+        dropzone.addEventListener('drop', (ev) => {
+            if (ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files.length > 0) {
+                void uploadFilesAutomatically(ev.dataTransfer.files);
+            }
+        });
+
+        document.getElementById('upload-form').addEventListener('submit', async (ev) => {
+            ev.preventDefault();
+            const fileInput = document.getElementById('upload-file');
+            const statusEl = document.getElementById('upload-status');
+            const file = fileInput.files && fileInput.files[0];
+            if (!file) {
+                statusEl.textContent = 'Select a file first.';
+                return;
+            }
+
+            statusEl.textContent = 'Sorting and saving...';
+            try {
+                const contentBase64 = await readFileBase64(file);
+                if (uploadMode === 'statement') {
+                    const bankId = document.getElementById('upload-bank').value;
+                    const res = await fetch('/api/upload/statement', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ bankId, filename: file.name, contentBase64 }),
+                    });
+                    const data = await res.json();
+                    if (!res.ok) throw new Error(data.error || 'Upload failed');
+                    statusEl.textContent = data.duplicate ? 'Statement already imported.' : 'Statement imported.';
+                } else {
+                    const payload = {
+                        filename: file.name,
+                        contentBase64,
+                        docType: document.getElementById('doc-type').value,
+                        date: document.getElementById('doc-date').value,
+                        correspondent: document.getElementById('doc-correspondent').value,
+                        amount: document.getElementById('doc-amount').value,
+                        currency: document.getElementById('doc-currency').value,
+                        tags: document.getElementById('doc-tags').value,
+                    };
+                    const res = await fetch('/api/upload/document', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(payload),
+                    });
+                    const data = await res.json();
+                    if (!res.ok) throw new Error(data.error || 'Upload failed');
+                    statusEl.textContent = data.duplicate
+                        ? `Duplicate skipped (ASN-${String(data.document.asn).padStart(6, '0')}).`
+                        : `Sorted as ${CATEGORY_LABELS[data.document.docType] || data.document.docType} (ASN-${String(data.document.asn).padStart(6, '0')}).`;
+                }
+
+                await loadOverview();
+                document.getElementById('upload-form').reset();
+                uploadDialog.close();
+            } catch (err) {
+                statusEl.textContent = err instanceof Error ? err.message : 'Upload failed';
+            }
+        });
+
+        function renderCategoryStrip(counts) {
+            const strip = document.getElementById('category-strip');
+            strip.innerHTML = '';
+            const total = Object.values(counts || {}).reduce((a, b) => a + b, 0);
+            const entries = [['ALL', total], ...Object.entries(counts || {}).sort((a, b) => a[0].localeCompare(b[0]))];
+            for (const [cat, count] of entries) {
+                const btn = el('button', 'seg-btn', `${CATEGORY_LABELS[cat] || cat} (${count})`);
+                btn.type = 'button';
+                const active = activeCategory === cat;
+                btn.classList.toggle('active', active);
+                btn.setAttribute('aria-pressed', String(active));
+                btn.addEventListener('click', () => {
+                    activeCategory = cat;
+                    void refreshDocuments();
+                });
+                strip.appendChild(btn);
+            }
+        }
+
+        function renderDocs(docs, totalSwiss) {
+            document.getElementById('dms-summary').textContent =
+                `${docs.length} document${docs.length === 1 ? '' : 's'} · CHF ${totalSwiss}`;
+
+            const tbody = document.getElementById('dms-tbody');
+            tbody.innerHTML = '';
+            for (const doc of docs) {
+                const tr = document.createElement('tr');
+                const idTh = el('th', 'mono');
+                idTh.scope = 'row';
+                idTh.appendChild(el('span', 'badge badge-accent', `ASN-${String(doc.asn).padStart(6, '0')}`));
+                tr.appendChild(idTh);
+                tr.appendChild(el('td', 'mono', doc.date, 'Date'));
+                tr.appendChild(el('td', '', undefined, 'Category')).appendChild(
+                    el('span', 'badge', CATEGORY_LABELS[doc.docType] || doc.docType),
+                );
+                tr.appendChild(el('td', '', doc.correspondent, 'Sender'));
+                tr.appendChild(el('td', 'mono', doc.qrrReference ? doc.qrrReference.slice(0, 16) + '...' : (doc.iban || '—'), 'Reference'));
+                tr.appendChild(el('td', 'mono', (doc.tags || []).join(', '), 'Tags'));
+                tr.appendChild(el('td', 'num', `${doc.currency} ${doc.amountSwiss || doc.amountFormatted}`, 'Amount'));
+
+                const fileTd = el('td', 'mono', undefined, 'File');
+                const link = el('a', 'file-link', doc.storagePath);
+                link.href = `/api/documents/${doc.asn}/file`;
+                link.target = '_blank';
+                link.rel = 'noopener';
+                fileTd.appendChild(link);
+                tr.appendChild(fileTd);
+                tbody.appendChild(tr);
+            }
+        }
+
+        async function refreshDocuments() {
+            const params = new URLSearchParams({
+                q: activeQuery || '*',
+                category: activeCategory,
+                sort: activeSort,
+            });
+            const res = await fetch(`/api/dms/search?${params.toString()}`);
+            const data = await res.json();
+            renderCategoryStrip(data.categoryCounts);
+            renderDocs(data.documents, data.totalSwiss || data.totalFormatted);
+        }
+
+        async function updateTriage(invoiceId, decision) {
+            const res = await fetch(`/api/triage/${encodeURIComponent(invoiceId)}`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ decision }),
+            });
+            if (res.ok) {
+                await loadOverview();
+            }
+        }
+
+        async function loadOverview() {
+            const res = await fetch('/api/overview');
+            const data = await res.json();
+
+            document.getElementById('kpi-liquidity').textContent = `CHF ${data.totalLiquiditySwiss}`;
+            document.getElementById('kpi-accounts-note').textContent =
+                `${data.accounts.length} accounts`;
+            document.getElementById('kpi-dms-count').textContent = String(data.dms.documents.length);
+            document.getElementById('kpi-dms-volume').textContent = `CHF ${data.dms.totalSwiss} total`;
+            document.getElementById('kpi-matched').textContent =
+                `${data.matches.length} / ${data.dms.documents.length}`;
+
+            const vetoes = data.triage.filter((t) => t.decision === 'NOT_PAY').length;
+            const approved = data.triage.length - vetoes;
+            document.getElementById('kpi-vetoes').textContent = `${vetoes} on hold`;
+            document.getElementById('kpi-approved-note').textContent = `${approved} approved`;
+
+            const yearSelect = document.getElementById('export-year');
+            const chosenYear = yearSelect.value;
+            yearSelect.replaceChildren(...data.exportYears.map((y) => new Option(String(y), String(y))));
+            if (data.exportYears.map(String).includes(chosenYear)) yearSelect.value = chosenYear;
+            document.getElementById('export-form').classList.toggle('hidden', data.exportYears.length === 0);
+
+            const strip = document.getElementById('accounts-strip');
+            strip.innerHTML = '';
+            for (const acct of data.accounts) {
+                const cell = el('div', 'account-cell');
+                cell.appendChild(el('span', 'card-title', `${acct.bankId.toUpperCase()} · ${acct.iban}`));
+                cell.appendChild(el('div', 'account-balance', `${acct.currency} ${acct.closingBalanceSwiss}`));
+                const meta = el('div', 'account-meta');
+                meta.appendChild(el('span', acct.balanced ? 'badge badge-pos' : 'badge badge-neg', acct.balanced ? 'Reconciled' : 'Mismatch'));
+                meta.appendChild(el('span', 'mono', `${acct.txCount} entries`));
+                cell.appendChild(meta);
+                strip.appendChild(cell);
+            }
+
+            renderCategoryStrip(data.categoryCounts);
+            if (activeCategory === 'ALL' && activeQuery === '*' && activeSort === 'newest') {
+                renderDocs(data.dms.documents, data.dms.totalSwiss);
+            } else {
+                await refreshDocuments();
+            }
+
+            const matchBody = document.getElementById('matches-tbody');
+            matchBody.innerHTML = '';
+            for (const link of data.matches) {
+                const tr = document.createElement('tr');
+                const docTh = el('th', 'mono', `ASN-${String(link.asn).padStart(6, '0')}`);
+                docTh.scope = 'row';
+                tr.appendChild(docTh);
+                tr.appendChild(el('td', 'mono', link.bankId.toUpperCase(), 'Account'));
+                tr.appendChild(el('td', 'mono', link.txRef, 'Bank Ref'));
+                tr.appendChild(el('td', '', MATCH_LABELS[link.strategy] || link.strategy, 'Match'));
+                matchBody.appendChild(tr);
+            }
+
+            const triageBody = document.getElementById('triage-tbody');
+            triageBody.innerHTML = '';
+            for (const item of data.triage) {
+                const tr = document.createElement('tr');
+                const invTh = el('th', 'mono', item.invoiceId);
+                invTh.scope = 'row';
+                tr.appendChild(invTh);
+                const decTd = el('td', '', undefined, 'Status');
+                const isOk = item.decision === 'PAY';
+                decTd.appendChild(el('span', isOk ? 'badge badge-pos' : 'badge badge-neg', isOk ? 'Approved' : 'Hold'));
+                tr.appendChild(decTd);
+                tr.appendChild(el('td', '', REASON_LABELS[item.reason] || item.reason, 'Note'));
+
+                const actionTd = el('td', '', undefined, 'Action');
+                const toggleBtn = el('button', 'btn btn-sm', isOk ? 'Hold' : 'Approve');
+                toggleBtn.type = 'button';
+                toggleBtn.addEventListener('click', () => updateTriage(item.invoiceId, isOk ? 'NOT_PAY' : 'PAY'));
+                actionTd.appendChild(toggleBtn);
+                tr.appendChild(actionTd);
+                triageBody.appendChild(tr);
+            }
+        }
+
+        document.getElementById('export-form').addEventListener('submit', (ev) => {
+            ev.preventDefault();
+            window.location.assign(`/api/export/tax-year/${document.getElementById('export-year').value}`);
+        });
+
+        document.getElementById('dms-search-form').addEventListener('submit', async (ev) => {
+            ev.preventDefault();
+            activeQuery = document.getElementById('dms-query').value.trim() || '*';
+            await refreshDocuments();
+        });
+
+        document.getElementById('dms-sort').addEventListener('change', async (ev) => {
+            activeSort = ev.target.value;
+            await refreshDocuments();
+        });
+
+        loadOverview();
+    </script>
+</body>
+</html>

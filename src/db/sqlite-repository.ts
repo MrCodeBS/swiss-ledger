@@ -1,0 +1,613 @@
+import { mkdirSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import type { DmsDocStatus, DmsDocType, DmsDocument, DmsTransactionLink } from '../dms/vault.ts';
+import type { ExtractedInvoice, InvoiceDecision, TriageReason } from '../domain/invoice-triage.ts';
+import type { BankId, Currency, NormalizedTransaction, ParsedStatement } from '../domain/types.ts';
+import type {
+    DocumentInsertResult,
+    DocumentMetadataPatch,
+    DocumentSearchOptions,
+    RepositoryAuditEntry,
+    StatementUpsertResult,
+    StoredAccount,
+    StoredInvoiceCheck,
+    StoredLink,
+    VaultRepository,
+} from './repository.ts';
+
+const SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS bank_accounts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    bank_id TEXT NOT NULL,
+    iban TEXT NOT NULL,
+    currency TEXT NOT NULL,
+    closing_balance_minor TEXT NOT NULL DEFAULT '0',
+    balance_as_of TEXT,
+    balanced INTEGER NOT NULL DEFAULT 1,
+    UNIQUE (iban, currency)
+);
+
+CREATE TABLE IF NOT EXISTS ingestion_jobs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    source_type TEXT NOT NULL,
+    source_name TEXT NOT NULL,
+    file_sha256 TEXT NOT NULL UNIQUE,
+    entries_count INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS transactions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    bank_id TEXT NOT NULL,
+    account_iban TEXT NOT NULL,
+    booking_status TEXT NOT NULL,
+    credit_debit TEXT NOT NULL,
+    currency TEXT NOT NULL,
+    amount_minor TEXT NOT NULL,
+    booking_date TEXT NOT NULL,
+    value_date TEXT,
+    acct_svcr_ref TEXT NOT NULL,
+    ntry_ref TEXT,
+    counterparty_name TEXT,
+    counterparty_iban TEXT,
+    qr_reference TEXT,
+    qr_reference_type TEXT,
+    qr_reference_valid INTEGER,
+    remittance_info TEXT,
+    source_file TEXT NOT NULL,
+    UNIQUE (account_iban, acct_svcr_ref)
+);
+
+CREATE TABLE IF NOT EXISTS documents (
+    asn INTEGER PRIMARY KEY,
+    sha256 TEXT NOT NULL UNIQUE,
+    doc_date TEXT NOT NULL,
+    doc_type TEXT NOT NULL,
+    correspondent TEXT NOT NULL,
+    currency TEXT NOT NULL,
+    amount_minor TEXT NOT NULL,
+    qrr_reference TEXT,
+    iban TEXT,
+    tags_json TEXT NOT NULL DEFAULT '[]',
+    storage_path TEXT NOT NULL,
+    original_path TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'A',
+    excerpt TEXT
+);
+
+CREATE TABLE IF NOT EXISTS document_transaction_links (
+    doc_asn INTEGER NOT NULL,
+    bank_id TEXT NOT NULL,
+    tx_ref TEXT NOT NULL,
+    strategy TEXT NOT NULL,
+    confidence TEXT NOT NULL,
+    PRIMARY KEY (doc_asn, tx_ref)
+);
+
+CREATE TABLE IF NOT EXISTS invoice_decisions (
+    invoice_id TEXT PRIMARY KEY,
+    invoice_number TEXT NOT NULL,
+    vendor_uid TEXT,
+    iban TEXT NOT NULL,
+    currency TEXT NOT NULL,
+    total_minor TEXT NOT NULL,
+    decision TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    reread_required INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS audit_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    actor_type TEXT NOT NULL,
+    action TEXT NOT NULL,
+    entity_type TEXT NOT NULL,
+    metadata_json TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+`;
+
+function buildCanonicalPath(doc: DmsDocument, asn: number): string {
+    const compact = doc.date.replaceAll('-', '').slice(0, 8).padEnd(8, '0');
+    const year = compact.slice(0, 4);
+    const padded = asn.toString().padStart(6, '0');
+    return `${year}/${doc.docType}/${compact}_ASN${padded}.pdf`;
+}
+
+export class SqliteVaultRepository implements VaultRepository {
+    private readonly dbPath: string;
+    private db: DatabaseSync | null = null;
+
+    constructor(dbPath = 'data/singhglobal.sqlite') {
+        this.dbPath = dbPath;
+    }
+
+    async init(): Promise<void> {
+        if (this.db) {
+            return;
+        }
+        if (this.dbPath !== ':memory:') {
+            mkdirSync(dirname(this.dbPath), { recursive: true });
+        }
+        this.db = new DatabaseSync(this.dbPath);
+        this.db.exec('PRAGMA journal_mode = WAL;');
+        this.db.exec(SCHEMA_SQL);
+        const cols = this.db.prepare('PRAGMA table_info(documents)').all() as Array<{ name: string }>;
+        if (!cols.some((c) => c.name === 'excerpt')) {
+            this.db.exec('ALTER TABLE documents ADD COLUMN excerpt TEXT;');
+        }
+    }
+
+    private conn(): DatabaseSync {
+        if (!this.db) {
+            throw new Error('SqliteVaultRepository not initialized');
+        }
+        return this.db;
+    }
+
+    async isEmpty(): Promise<boolean> {
+        const db = this.conn();
+        const acctRow = db.prepare('SELECT COUNT(*) AS cnt FROM bank_accounts').get() as { cnt: number };
+        const docRow = db.prepare('SELECT COUNT(*) AS cnt FROM documents').get() as { cnt: number };
+        return acctRow.cnt === 0 && docRow.cnt === 0;
+    }
+
+    async upsertStatement(statement: ParsedStatement, balanced: boolean): Promise<StatementUpsertResult> {
+        const db = this.conn();
+        const existingJob = db
+            .prepare('SELECT id FROM ingestion_jobs WHERE file_sha256 = ?')
+            .get(statement.fileSha256) as { id: number } | undefined;
+
+        const closeMinor = statement.closingBalance?.signedMinor ?? 0n;
+        const balanceAsOf = statement.closingBalance?.date ?? null;
+
+        db.prepare(
+            `INSERT INTO bank_accounts (bank_id, iban, currency, closing_balance_minor, balance_as_of, balanced)
+             VALUES (?, ?, ?, ?, ?, ?)
+             ON CONFLICT (iban, currency) DO UPDATE SET
+               bank_id = excluded.bank_id,
+               closing_balance_minor = excluded.closing_balance_minor,
+               balance_as_of = excluded.balance_as_of,
+               balanced = excluded.balanced`,
+        ).run(
+            statement.bankId,
+            statement.accountIban,
+            statement.currency,
+            closeMinor.toString(),
+            balanceAsOf,
+            balanced ? 1 : 0,
+        );
+
+        const insertTx = db.prepare(
+            `INSERT OR IGNORE INTO transactions (
+                bank_id, account_iban, booking_status, credit_debit, currency, amount_minor,
+                booking_date, value_date, acct_svcr_ref, ntry_ref, counterparty_name,
+                counterparty_iban, qr_reference, qr_reference_type, qr_reference_valid,
+                remittance_info, source_file
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        );
+
+        let insertedTransactions = 0;
+        for (const tx of statement.transactions) {
+            const res = insertTx.run(
+                tx.bankId,
+                tx.accountIban,
+                tx.bookingStatus,
+                tx.creditDebit,
+                tx.currency,
+                tx.amountMinor.toString(),
+                tx.bookingDate,
+                tx.valueDate,
+                tx.acctSvcrRef,
+                tx.ntryRef,
+                tx.counterpartyName,
+                tx.counterpartyIban,
+                tx.qrReference,
+                tx.qrReferenceType,
+                tx.qrReferenceValid === null ? null : tx.qrReferenceValid ? 1 : 0,
+                tx.remittanceInfo,
+                tx.sourceFile,
+            );
+            insertedTransactions += Number(res.changes);
+        }
+
+        if (existingJob) {
+            return { duplicate: true, insertedTransactions };
+        }
+
+        db.prepare(
+            'INSERT INTO ingestion_jobs (source_type, source_name, file_sha256, entries_count) VALUES (?, ?, ?, ?)',
+        ).run('camt053_xml', statement.sourceFile, statement.fileSha256, statement.transactions.length);
+
+        return { duplicate: false, insertedTransactions };
+    }
+
+    async listAccounts(): Promise<StoredAccount[]> {
+        const db = this.conn();
+        const rows = db
+            .prepare(
+                `SELECT a.bank_id, a.iban, a.currency, a.closing_balance_minor, a.balance_as_of, a.balanced,
+                        (SELECT COUNT(*) FROM transactions t WHERE t.account_iban = a.iban AND t.currency = a.currency) AS tx_count
+                 FROM bank_accounts a
+                 ORDER BY a.id ASC`,
+            )
+            .all() as Array<{
+            bank_id: string;
+            iban: string;
+            currency: string;
+            closing_balance_minor: string;
+            balance_as_of: string | null;
+            balanced: number;
+            tx_count: number;
+        }>;
+
+        return rows.map((r) => ({
+            bankId: r.bank_id as BankId,
+            iban: r.iban,
+            currency: r.currency as Currency,
+            closingBalanceMinor: BigInt(r.closing_balance_minor),
+            balanceAsOf: r.balance_as_of,
+            balanced: r.balanced === 1,
+            txCount: r.tx_count,
+        }));
+    }
+
+    async listTransactions(): Promise<NormalizedTransaction[]> {
+        const db = this.conn();
+        const rows = db
+            .prepare('SELECT * FROM transactions ORDER BY booking_date ASC, id ASC')
+            .all() as Array<{
+            bank_id: string;
+            account_iban: string;
+            booking_status: string;
+            credit_debit: string;
+            currency: string;
+            amount_minor: string;
+            booking_date: string;
+            value_date: string | null;
+            acct_svcr_ref: string;
+            ntry_ref: string | null;
+            counterparty_name: string | null;
+            counterparty_iban: string | null;
+            qr_reference: string | null;
+            qr_reference_type: string | null;
+            qr_reference_valid: number | null;
+            remittance_info: string | null;
+            source_file: string;
+        }>;
+
+        return rows.map((r) => ({
+            bankId: r.bank_id as BankId,
+            accountIban: r.account_iban,
+            bookingStatus: r.booking_status as 'PENDING' | 'BOOKED',
+            creditDebit: r.credit_debit as 'CRDT' | 'DBIT',
+            currency: r.currency as Currency,
+            amountMinor: BigInt(r.amount_minor),
+            bookingDate: r.booking_date,
+            valueDate: r.value_date,
+            acctSvcrRef: r.acct_svcr_ref,
+            ntryRef: r.ntry_ref,
+            counterpartyName: r.counterparty_name,
+            counterpartyIban: r.counterparty_iban,
+            qrReference: r.qr_reference,
+            qrReferenceType: r.qr_reference_type as 'QRR' | 'SCOR' | null,
+            qrReferenceValid: r.qr_reference_valid === null ? null : r.qr_reference_valid === 1,
+            remittanceInfo: r.remittance_info,
+            sourceFile: r.source_file,
+        }));
+    }
+
+    async insertDocuments(docs: readonly DmsDocument[]): Promise<DocumentInsertResult> {
+        const db = this.conn();
+        const maxRow = db.prepare('SELECT COALESCE(MAX(asn), 0) AS max_asn FROM documents').get() as {
+            max_asn: number;
+        };
+        let nextAsn = maxRow.max_asn;
+        let insertedCount = 0;
+        let duplicatesSkipped = 0;
+        const resultingDocs: DmsDocument[] = [];
+
+        const findBySha = db.prepare('SELECT * FROM documents WHERE sha256 = ?');
+        const insertStmt = db.prepare(
+            `INSERT INTO documents (
+                asn, sha256, doc_date, doc_type, correspondent, currency, amount_minor,
+                qrr_reference, iban, tags_json, storage_path, original_path, status, excerpt
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        );
+
+        for (const doc of docs) {
+            const existing = findBySha.get(doc.sha256) as DocRow | undefined;
+            if (existing) {
+                duplicatesSkipped += 1;
+                resultingDocs.push(rowToDmsDoc(existing));
+                continue;
+            }
+
+            nextAsn = doc.asn > 0 ? Math.max(nextAsn, doc.asn) : nextAsn + 1;
+            const asn = doc.asn > 0 ? doc.asn : nextAsn;
+            const storagePath = doc.storagePath || buildCanonicalPath(doc, asn);
+
+            insertStmt.run(
+                asn,
+                doc.sha256,
+                doc.date,
+                doc.docType,
+                doc.correspondent,
+                doc.currency,
+                doc.amountMinor.toString(),
+                doc.qrrReference,
+                doc.iban,
+                JSON.stringify(doc.tags),
+                storagePath,
+                doc.sourceFile,
+                doc.status || 'A',
+                doc.excerpt ?? null,
+            );
+
+            insertedCount += 1;
+            resultingDocs.push({
+                ...doc,
+                asn,
+                storagePath,
+            });
+        }
+
+        return { insertedCount, duplicatesSkipped, documents: resultingDocs };
+    }
+
+    async searchDocuments(
+        query: string,
+        options: DocumentSearchOptions = {},
+    ): Promise<{ documents: DmsDocument[]; totalMinor: bigint }> {
+        const db = this.conn();
+        const rows = db.prepare('SELECT * FROM documents ORDER BY asn ASC').all() as DocRow[];
+        const all = rows.map(rowToDmsDoc);
+        const qUpper = query.trim().toUpperCase();
+        const catUpper = (options.category ?? '').trim().toUpperCase();
+
+        let documents = all.filter((doc) => {
+            if (catUpper && catUpper !== 'ALL' && doc.docType.toUpperCase() !== catUpper) {
+                return false;
+            }
+            if (!qUpper || qUpper === '*') {
+                return true;
+            }
+            const compact = doc.date.replaceAll('-', '');
+            const haystack = [
+                doc.correspondent,
+                doc.docType,
+                doc.tags.join(','),
+                doc.qrrReference ?? '',
+                doc.iban ?? '',
+                doc.date,
+                compact,
+                doc.excerpt ?? '',
+            ]
+                .join(' ')
+                .toUpperCase();
+            return haystack.includes(qUpper);
+        });
+
+        const sort = options.sort ?? 'newest';
+        documents = [...documents].sort((a, b) => {
+            if (sort === 'sender') return a.correspondent.localeCompare(b.correspondent);
+            if (sort === 'category') return a.docType.localeCompare(b.docType) || b.date.localeCompare(a.date);
+            if (sort === 'amount') return b.amountMinor > a.amountMinor ? 1 : b.amountMinor < a.amountMinor ? -1 : 0;
+            return b.date.localeCompare(a.date) || b.asn - a.asn;
+        });
+
+        let totalMinor = 0n;
+        for (const doc of documents) {
+            totalMinor += doc.amountMinor;
+        }
+        return { documents, totalMinor };
+    }
+
+    async updateDocumentMetadata(asn: number, patch: DocumentMetadataPatch): Promise<DmsDocument | null> {
+        const db = this.conn();
+        const existing = await this.getDocumentByAsn(asn);
+        if (!existing) {
+            return null;
+        }
+        const nextType = patch.docType ?? existing.docType;
+        const nextSender = patch.correspondent?.trim() || existing.correspondent;
+        const nextTags = patch.tags ?? existing.tags;
+        const nextPath = patch.storagePath ?? existing.storagePath;
+
+        db.prepare(
+            'UPDATE documents SET doc_type = ?, correspondent = ?, tags_json = ?, storage_path = ? WHERE asn = ?',
+        ).run(nextType, nextSender, JSON.stringify(nextTags), nextPath, asn);
+
+        return this.getDocumentByAsn(asn);
+    }
+
+    async listCategoryCounts(): Promise<Record<string, number>> {
+        const db = this.conn();
+        const rows = db
+            .prepare('SELECT doc_type, COUNT(*) AS cnt FROM documents GROUP BY doc_type')
+            .all() as Array<{ doc_type: string; cnt: number }>;
+        const counts: Record<string, number> = {};
+        for (const r of rows) {
+            counts[r.doc_type] = r.cnt;
+        }
+        return counts;
+    }
+
+    async getDocumentByAsn(asn: number): Promise<DmsDocument | null> {
+        const db = this.conn();
+        const row = db.prepare('SELECT * FROM documents WHERE asn = ?').get(asn) as DocRow | undefined;
+        return row ? rowToDmsDoc(row) : null;
+    }
+
+    async saveLinks(links: readonly DmsTransactionLink[]): Promise<void> {
+        const db = this.conn();
+        const stmt = db.prepare(
+            `INSERT INTO document_transaction_links (doc_asn, bank_id, tx_ref, strategy, confidence)
+             VALUES (?, ?, ?, ?, ?)
+             ON CONFLICT (doc_asn, tx_ref) DO UPDATE SET
+               strategy = excluded.strategy,
+               confidence = excluded.confidence`,
+        );
+
+        for (const link of links) {
+            stmt.run(link.asn, link.transaction.bankId, link.txRef, link.strategy, link.confidence);
+        }
+    }
+
+    async listLinks(): Promise<StoredLink[]> {
+        const db = this.conn();
+        const rows = db
+            .prepare('SELECT doc_asn, bank_id, tx_ref, strategy, confidence FROM document_transaction_links ORDER BY doc_asn ASC')
+            .all() as Array<{
+            doc_asn: number;
+            bank_id: string;
+            tx_ref: string;
+            strategy: string;
+            confidence: string;
+        }>;
+
+        return rows.map((r) => ({
+            asn: r.doc_asn,
+            bankId: r.bank_id as BankId,
+            txRef: r.tx_ref,
+            strategy: r.strategy as 'EXACT_QRR' | 'AMOUNT_DATE',
+            confidence: r.confidence,
+        }));
+    }
+
+    async upsertInvoiceDecisions(
+        invoices: readonly ExtractedInvoice[],
+        decisions: readonly InvoiceDecision[],
+    ): Promise<void> {
+        const db = this.conn();
+        const byId = new Map(invoices.map((i) => [i.id, i]));
+        const stmt = db.prepare(
+            `INSERT INTO invoice_decisions (
+                invoice_id, invoice_number, vendor_uid, iban, currency, total_minor, decision, reason, reread_required
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT (invoice_id) DO NOTHING`,
+        );
+
+        for (const d of decisions) {
+            const inv = byId.get(d.invoiceId);
+            if (!inv) {
+                continue;
+            }
+            stmt.run(
+                inv.id,
+                inv.invoiceNumber,
+                inv.vendorUid,
+                inv.iban,
+                inv.currency,
+                inv.totalMinor.toString(),
+                d.decision,
+                d.reason,
+                d.rereadRequired ? 1 : 0,
+            );
+        }
+    }
+
+    async listInvoiceDecisions(): Promise<StoredInvoiceCheck[]> {
+        const db = this.conn();
+        const rows = db
+            .prepare('SELECT * FROM invoice_decisions ORDER BY invoice_id ASC')
+            .all() as Array<{
+            invoice_id: string;
+            invoice_number: string;
+            vendor_uid: string | null;
+            iban: string;
+            currency: string;
+            total_minor: string;
+            decision: string;
+            reason: string;
+            reread_required: number;
+        }>;
+
+        return rows.map((r) => ({
+            invoiceId: r.invoice_id,
+            invoiceNumber: r.invoice_number,
+            vendorUid: r.vendor_uid,
+            iban: r.iban,
+            currency: r.currency as Currency,
+            totalMinor: BigInt(r.total_minor),
+            decision: r.decision as 'PAY' | 'NOT_PAY',
+            reason: r.reason as TriageReason,
+            rereadRequired: r.reread_required === 1,
+        }));
+    }
+
+    async updateInvoiceDecision(
+        invoiceId: string,
+        decision: 'PAY' | 'NOT_PAY',
+        reason?: TriageReason,
+    ): Promise<StoredInvoiceCheck | null> {
+        const db = this.conn();
+        const nextReason: TriageReason = reason ?? (decision === 'PAY' ? 'OK' : 'BLACKLISTED');
+        const res = db
+            .prepare(
+                'UPDATE invoice_decisions SET decision = ?, reason = ?, reread_required = 0 WHERE invoice_id = ?',
+            )
+            .run(decision, nextReason, invoiceId);
+        if (Number(res.changes) === 0) {
+            return null;
+        }
+        const all = await this.listInvoiceDecisions();
+        return all.find((x) => x.invoiceId === invoiceId) ?? null;
+    }
+
+    async recordAudit(entry: RepositoryAuditEntry): Promise<void> {
+        const db = this.conn();
+        db.prepare(
+            'INSERT INTO audit_logs (actor_type, action, entity_type, metadata_json) VALUES (?, ?, ?, ?)',
+        ).run(entry.actorType, entry.action, entry.entityType, JSON.stringify(entry.metadata ?? {}));
+    }
+
+    async listAuditCount(): Promise<number> {
+        const db = this.conn();
+        const row = db.prepare('SELECT COUNT(*) AS cnt FROM audit_logs').get() as { cnt: number };
+        return row.cnt;
+    }
+
+    async close(): Promise<void> {
+        if (this.db) {
+            this.db.close();
+            this.db = null;
+        }
+    }
+}
+
+interface DocRow {
+    asn: number;
+    sha256: string;
+    doc_date: string;
+    doc_type: string;
+    correspondent: string;
+    currency: string;
+    amount_minor: string;
+    qrr_reference: string | null;
+    iban: string | null;
+    tags_json: string;
+    storage_path: string;
+    original_path: string;
+    status: string;
+    excerpt?: string | null;
+}
+
+function rowToDmsDoc(row: DocRow): DmsDocument {
+    return {
+        asn: row.asn,
+        sha256: row.sha256,
+        date: row.doc_date,
+        docType: row.doc_type as DmsDocType,
+        correspondent: row.correspondent,
+        currency: row.currency as Currency,
+        amountMinor: BigInt(row.amount_minor),
+        qrrReference: row.qrr_reference,
+        iban: row.iban,
+        tags: JSON.parse(row.tags_json) as string[],
+        storagePath: row.storage_path,
+        status: row.status as DmsDocStatus,
+        sourceFile: row.original_path,
+        excerpt: row.excerpt ?? null,
+    };
+}

@@ -1,0 +1,19 @@
+*> Classification output record for Singh Global automated document sorting.
+01 CLASS-RESULT.
+   05 CR-CATEGORY           PIC X(16) VALUE "LETTER".
+      88 CAT-TAX            VALUE "TAX".
+      88 CAT-GOVERNMENT     VALUE "GOVERNMENT".
+      88 CAT-HEALTH         VALUE "HEALTH".
+      88 CAT-INSURANCE      VALUE "INSURANCE".
+      88 CAT-HOUSING        VALUE "HOUSING".
+      88 CAT-UTILITIES      VALUE "UTILITIES".
+      88 CAT-EMPLOYMENT     VALUE "EMPLOYMENT".
+      88 CAT-BANK-STMT      VALUE "BANK_STMT".
+      88 CAT-CONTRACT       VALUE "CONTRACT".
+      88 CAT-RECEIPT        VALUE "RECEIPT".
+      88 CAT-INVOICE        VALUE "INVOICE".
+      88 CAT-LETTER         VALUE "LETTER".
+   05 CR-SENDER             PIC X(32) VALUE SPACES.
+   05 CR-TAGS               PIC X(128) VALUE SPACES.
+   05 CR-ARCHIVE-DIR        PIC X(32) VALUE SPACES.
+   05 CR-SCORE              PIC 9(03) VALUE 0.

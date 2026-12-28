@@ -1,0 +1,102 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+import { rollupStatementWithCobol } from '../src/cobol/client.ts';
+import { triageInvoicesWithCobol } from '../src/cobol/invoice-format.ts';
+import { parseCamt053Xml } from '../src/connectors/camt053-parser.ts';
+import { createVaultRepository, SEED_TRIAGE_INVOICES } from '../src/db/factory.ts';
+import type { VaultRepository } from '../src/db/repository.ts';
+import { matchDmsTransactionsWithCobol, scanInboxDocuments } from '../src/dms/vault.ts';
+
+async function runRepositoryContractSuite(repo: VaultRepository): Promise<void> {
+    await repo.init();
+
+    const zkbXml = readFileSync('fixtures/bank-imports/zkb/2026-11-zkb-camt053.xml', 'utf8');
+    const zkbStmt = parseCamt053Xml(zkbXml, 'zkb', 'zkb-test.xml');
+    const zkbRollup = rollupStatementWithCobol(zkbStmt);
+
+    const firstUpsert = await repo.upsertStatement(zkbStmt, zkbRollup.balanced);
+    assert.equal(firstUpsert.duplicate, false);
+    assert.equal(firstUpsert.insertedTransactions, 2);
+
+    const dupUpsert = await repo.upsertStatement(zkbStmt, zkbRollup.balanced);
+    assert.equal(dupUpsert.duplicate, true);
+    assert.equal(dupUpsert.insertedTransactions, 0);
+
+    const accounts = await repo.listAccounts();
+    assert.ok(accounts.some((a) => a.iban === 'CH9300762011623852957' && a.closingBalanceMinor === 384270n));
+
+    const docs = scanInboxDocuments('fixtures/dms-inbox');
+    const docRes = await repo.insertDocuments(docs);
+    assert.equal(docRes.insertedCount, 3);
+    assert.equal(docRes.duplicatesSkipped, 0);
+    assert.deepEqual(
+        docRes.documents.map((d) => d.asn),
+        [1, 2, 3],
+    );
+
+    const dupDocRes = await repo.insertDocuments(docs);
+    assert.equal(dupDocRes.insertedCount, 0);
+    assert.equal(dupDocRes.duplicatesSkipped, 3);
+
+    const search = await repo.searchDocuments('EWZ');
+    assert.equal(search.documents.length, 1);
+    assert.equal(search.totalMinor, 34280n);
+
+    const storedDoc = await repo.getDocumentByAsn(2);
+    assert.ok(storedDoc);
+    assert.equal(storedDoc.correspondent, 'EWZ Elektrizitätswerk');
+
+    // Tags must survive single-document reads and edits that do not touch them,
+    // even when the text excerpt contains commas.
+    const letter = { ...docs[0], sha256: 'f'.repeat(64), tags: ['2026', 'tax'], excerpt: 'Steueramt Zuerich, Frist 31.03.2027' };
+    const { asn } = (await repo.insertDocuments([letter])).documents[0];
+    assert.deepEqual((await repo.getDocumentByAsn(asn))?.tags, ['2026', 'tax']);
+    assert.deepEqual((await repo.insertDocuments([letter])).documents[0].tags, ['2026', 'tax']);
+    const existing = await repo.getDocumentByAsn(asn);
+    const edited = await repo.updateDocumentMetadata(asn, { docType: 'GOVERNMENT', tags: existing?.tags });
+    assert.equal(edited?.docType, 'GOVERNMENT');
+    assert.deepEqual(edited?.tags, ['2026', 'tax']);
+    assert.equal(edited?.excerpt, letter.excerpt);
+
+    const match = matchDmsTransactionsWithCobol(docRes.documents, [zkbStmt]);
+    await repo.saveLinks(match.links);
+    const links = await repo.listLinks();
+    assert.ok(links.length >= 2);
+
+    const triage = triageInvoicesWithCobol(SEED_TRIAGE_INVOICES);
+    await repo.upsertInvoiceDecisions(SEED_TRIAGE_INVOICES, triage.decisions);
+    const updated = await repo.updateInvoiceDecision('INV-002', 'PAY', 'OK');
+    assert.ok(updated);
+    assert.equal(updated.decision, 'PAY');
+    assert.equal(updated.reason, 'OK');
+
+    await repo.recordAudit({
+        actorType: 'worker',
+        action: 'repository_test',
+        entityType: 'workspace',
+        metadata: { ok: true },
+    });
+    const auditCount = await repo.listAuditCount();
+    assert.ok(auditCount >= 1);
+}
+
+test('SqliteVaultRepository persists statements, deduplicated documents, links, decisions, and audit logs', async () => {
+    const repo = createVaultRepository({ databaseUrl: '', sqlitePath: ':memory:' });
+    try {
+        await runRepositoryContractSuite(repo);
+    } finally {
+        await repo.close();
+    }
+});
+
+if (process.env.DATABASE_URL?.startsWith('postgres')) {
+    test('PostgresVaultRepository passes persistence contract against live PostgreSQL', async () => {
+        const repo = createVaultRepository({ databaseUrl: process.env.DATABASE_URL });
+        try {
+            await runRepositoryContractSuite(repo);
+        } finally {
+            await repo.close();
+        }
+    });
+}

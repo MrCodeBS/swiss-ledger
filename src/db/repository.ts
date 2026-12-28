@@ -1,0 +1,86 @@
+import type { DmsDocType, DmsDocument, DmsTransactionLink } from '../dms/vault.ts';
+import type { ExtractedInvoice, InvoiceDecision, TriageReason } from '../domain/invoice-triage.ts';
+import type { BankId, Currency, NormalizedTransaction, ParsedStatement } from '../domain/types.ts';
+
+export type DocumentSort = 'newest' | 'sender' | 'category' | 'amount';
+
+export interface DocumentSearchOptions {
+    category?: string;
+    sort?: DocumentSort;
+}
+
+export interface DocumentMetadataPatch {
+    docType?: DmsDocType;
+    correspondent?: string;
+    tags?: string[];
+    storagePath?: string;
+}
+
+export interface StoredAccount {
+    bankId: BankId;
+    iban: string;
+    currency: Currency;
+    closingBalanceMinor: bigint;
+    balanceAsOf: string | null;
+    balanced: boolean;
+    txCount: number;
+}
+
+export interface StoredLink {
+    asn: number;
+    bankId: BankId;
+    txRef: string;
+    strategy: 'EXACT_QRR' | 'AMOUNT_DATE';
+    confidence: string;
+}
+
+export interface StoredInvoiceCheck {
+    invoiceId: string;
+    invoiceNumber: string;
+    vendorUid: string | null;
+    iban: string;
+    currency: Currency;
+    totalMinor: bigint;
+    decision: 'PAY' | 'NOT_PAY';
+    reason: TriageReason;
+    rereadRequired: boolean;
+}
+
+export interface DocumentInsertResult {
+    insertedCount: number;
+    duplicatesSkipped: number;
+    documents: DmsDocument[];
+}
+
+export interface StatementUpsertResult {
+    duplicate: boolean;
+    insertedTransactions: number;
+}
+
+export interface RepositoryAuditEntry {
+    actorType: 'user' | 'worker' | 'mcp_client';
+    action: string;
+    entityType: string;
+    metadata?: Record<string, unknown>;
+}
+
+export interface VaultRepository {
+    init(): Promise<void>;
+    isEmpty(): Promise<boolean>;
+    upsertStatement(statement: ParsedStatement, balanced: boolean): Promise<StatementUpsertResult>;
+    listAccounts(): Promise<StoredAccount[]>;
+    listTransactions(): Promise<NormalizedTransaction[]>;
+    insertDocuments(docs: readonly DmsDocument[]): Promise<DocumentInsertResult>;
+    searchDocuments(query: string, options?: DocumentSearchOptions): Promise<{ documents: DmsDocument[]; totalMinor: bigint }>;
+    getDocumentByAsn(asn: number): Promise<DmsDocument | null>;
+    updateDocumentMetadata(asn: number, patch: DocumentMetadataPatch): Promise<DmsDocument | null>;
+    listCategoryCounts(): Promise<Record<string, number>>;
+    saveLinks(links: readonly DmsTransactionLink[]): Promise<void>;
+    listLinks(): Promise<StoredLink[]>;
+    upsertInvoiceDecisions(invoices: readonly ExtractedInvoice[], decisions: readonly InvoiceDecision[]): Promise<void>;
+    listInvoiceDecisions(): Promise<StoredInvoiceCheck[]>;
+    updateInvoiceDecision(invoiceId: string, decision: 'PAY' | 'NOT_PAY', reason?: TriageReason): Promise<StoredInvoiceCheck | null>;
+    recordAudit(entry: RepositoryAuditEntry): Promise<void>;
+    listAuditCount(): Promise<number>;
+    close(): Promise<void>;
+}

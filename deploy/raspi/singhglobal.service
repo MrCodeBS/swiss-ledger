@@ -1,0 +1,25 @@
+[Unit]
+Description=Singh Global Swiss Ledger and Paperless DMS
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=pi
+Group=pi
+WorkingDirectory=/opt/singhglobal
+Environment=NODE_ENV=production
+Environment=HOST=0.0.0.0
+Environment=PORT=3000
+Environment=COBOL_BIN_DIR=/opt/singhglobal/services/cobol-ledger/bin
+ExecStart=/usr/bin/node /opt/singhglobal/src/web/server.ts
+Restart=on-failure
+RestartSec=5
+MemoryMax=256M
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/opt/singhglobal
+
+[Install]
+WantedBy=multi-user.target

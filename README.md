@@ -1,0 +1,95 @@
+# Singh Global
+
+A self-hosted ledger and document archive for Swiss bank accounts. It imports official bank statements, sorts your invoices and receipts, links each one to its payment, and packs a whole year into a ZIP for your tax return.
+
+It needs no paid banking API and never asks for your e-banking password.
+
+![Dashboard with three sample accounts and matched documents](./docs/images/dashboard.png)
+
+## Try it
+
+You need Node.js 22.18 or newer. There is nothing to install or build.
+
+```bash
+npm run demo
+```
+
+Open http://127.0.0.1:3000. The demo uses invented data in a temporary folder and deletes it when you stop it with Ctrl+C.
+
+## What it does
+
+- **Imports bank statements** in the ISO 20022 `CAMT.053` format (versions 04 and 08) and checks that opening balance, entries and closing balance add up.
+- **Sorts documents.** Drop in a PDF, scan or Swiss QR-bill, and it detects the category, sender, date, amount and tags. You can correct any result.
+- **Matches documents to payments** by QR reference, or by amount and date.
+- **Checks invoice data** (engine and sample invoices only so far): IBAN, Swiss company number (UID), QR reference, VAT total, dates, duplicates and blocked senders.
+- **Exports a tax year** as a ZIP with transactions, balances, original files, SHA-256 checksums, and a list of payments that still have no receipt.
+
+## How it works
+
+```mermaid
+flowchart LR
+    Bank["CAMT.053 statements"] --> App["TypeScript app"]
+    Docs["PDFs, scans, QR-bills"] --> App
+    App <--> Cobol["GnuCOBOL programs"]
+    App --> DB["SQLite or PostgreSQL"]
+    App --> Vault["Original files"]
+    DB --> Export["Tax-year ZIP"]
+    Vault --> Export
+```
+
+The TypeScript app runs directly on Node.js without a framework. Six small COBOL programs handle ledger totals, settlement, invoice checks, the document catalog and classification. The Docker image includes them. Without a COBOL compiler, the app uses its TypeScript versions instead.
+
+### Design decisions
+
+- **No floating point for money.** Amounts are `bigint` in TypeScript, `BIGINT` in PostgreSQL and packed decimal (`COMP-3`) in COBOL.
+- **One source for classification rules.** The COBOL rule table is generated from TypeScript. CI checks that both return the same category and tags for every keyword.
+- **Safe to import twice.** Statements and documents are identified by SHA-256, and entries by bank reference, with a computed fallback for banks that leave it out.
+- **Uploaded text is not trusted.** PDF decompression is capped, and text that a spreadsheet would run as a formula is neutralised in exports.
+
+## Run it with your own data
+
+> **There is no login.** Anyone who can reach the app can read and change everything. `npm run web` listens only on your own computer. Docker opens port 3000 to your network, so use it only on a network you trust, and never put it on the internet.
+
+On your computer, with SQLite:
+
+```bash
+BANK_IMPORTS_DIR=./bank-imports DMS_INBOX_DIR=./inbox npm run web
+```
+
+The folders can be empty or missing. If you leave these settings out, the first start loads the sample data. You can then upload statements and documents in the browser. Reading scans also needs `poppler-utils` and `tesseract-ocr`.
+
+With Docker, which adds PostgreSQL, the COBOL programs and text recognition:
+
+```bash
+docker compose up -d --build
+```
+
+The Docker setup starts with the sample data. There is also a [Raspberry Pi guide](./docs/raspberry-pi.md).
+
+## Tests
+
+```bash
+npm test
+```
+
+CI also compiles and tests the COBOL programs, runs the storage tests against PostgreSQL, and builds the Docker image.
+
+## Known limits
+
+- Uploaded invoices do not go through the invoice checks yet.
+- Text recognition has not been tested on real scans yet.
+- Classification uses keywords, so unusual letters may land in the wrong category.
+- The dashboard total adds up balances without converting currencies. The tax export keeps them separate.
+- Bank alert emails can be read from `.eml` files, but there is no live mailbox connection.
+- The tax export records your own data. It is not tax advice.
+
+## Next steps
+
+- Run the invoice checks on uploaded invoices
+- Login and separate users
+- Live mailbox import
+- Review queue for uncertain matches
+
+## Contributing and licence
+
+See [CONTRIBUTING.md](./CONTRIBUTING.md). Released under the [MIT Licence](./LICENSE).

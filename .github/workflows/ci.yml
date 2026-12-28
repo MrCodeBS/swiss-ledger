@@ -1,0 +1,79 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  cobol-and-node:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install GnuCOBOL and make
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gnucobol make
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Compile and test GnuCOBOL binaries
+        run: make -C services/cobol-ledger build test
+
+      - name: Run Node test suite against GnuCOBOL binaries
+        env:
+          COBOL_BIN_DIR: ${{ github.workspace }}/services/cobol-ledger/bin
+        run: |
+          npm test
+          npm run ingest
+          npm run dms
+
+  postgres-integration:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: singhglobal
+          POSTGRES_USER: singhglobal
+          POSTGRES_PASSWORD: singhglobal
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U singhglobal -d singhglobal"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Apply PostgreSQL migrations
+        env:
+          PGPASSWORD: singhglobal
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends postgresql-client
+          psql -h 127.0.0.1 -U singhglobal -d singhglobal -v ON_ERROR_STOP=1 -f db/migrations/001_init.sql
+          psql -h 127.0.0.1 -U singhglobal -d singhglobal -v ON_ERROR_STOP=1 -f db/migrations/002_invoice_decisions.sql
+
+      - name: Install pg driver and run repository tests
+        env:
+          DATABASE_URL: postgres://singhglobal:singhglobal@127.0.0.1:5432/singhglobal
+        run: |
+          npm install --no-save pg
+          node --test test/repository.test.ts
+
+  docker-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build multi-stage Docker image
+        run: docker build -t singhglobal:ci .

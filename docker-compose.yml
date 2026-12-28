@@ -1,0 +1,48 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: singhglobal-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: singhglobal
+      POSTGRES_USER: singhglobal
+      POSTGRES_PASSWORD: singhglobal
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./db/migrations:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U singhglobal -d singhglobal"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: singhglobal-app
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      HOST: 0.0.0.0
+      PORT: 3000
+      COBOL_BIN_DIR: /usr/local/bin
+      DATABASE_URL: postgres://singhglobal:singhglobal@postgres:5432/singhglobal
+    ports:
+      - "3000:3000"
+
+  cobol-ledger:
+    profiles: ["tools"]
+    build:
+      context: ./services/cobol-ledger
+    container_name: singhglobal-cobol
+    stdin_open: true
+    tty: false
+    command: ["sleep", "infinity"]
+
+volumes:
+  pgdata:

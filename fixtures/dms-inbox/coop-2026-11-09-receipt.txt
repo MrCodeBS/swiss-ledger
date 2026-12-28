@@ -1,0 +1,7 @@
+Correspondent: Coop Genossenschaft
+Date: 2026-11-09
+Type: RECEIPT
+Currency: CHF
+Amount: 64.50
+Tags: groceries,zurich
+Notes: Debitkarte Einkauf Zürich HB

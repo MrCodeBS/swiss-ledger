@@ -1,0 +1,28 @@
+# Raspberry Pi (linux/arm64) resource and SD-card longevity override.
+# Usage: docker compose -f docker-compose.yml -f docker-compose.raspi.yml up -d --build
+services:
+  postgres:
+    mem_limit: 256m
+    command:
+      - "postgres"
+      - "-c"
+      - "shared_buffers=64MB"
+      - "-c"
+      - "work_mem=4MB"
+      - "-c"
+      - "max_connections=30"
+      - "-c"
+      - "synchronous_commit=on"
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "5m"
+        max-file: "3"
+
+  app:
+    mem_limit: 256m
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "5m"
+        max-file: "3"

@@ -1,0 +1,706 @@
+import type { DmsDocStatus, DmsDocType, DmsDocument, DmsTransactionLink } from '../dms/vault.ts';
+import type { ExtractedInvoice, InvoiceDecision, TriageReason } from '../domain/invoice-triage.ts';
+import type { BankId, Currency, NormalizedTransaction, ParsedStatement } from '../domain/types.ts';
+import type {
+    DocumentInsertResult,
+    DocumentMetadataPatch,
+    DocumentSearchOptions,
+    RepositoryAuditEntry,
+    StatementUpsertResult,
+    StoredAccount,
+    StoredInvoiceCheck,
+    StoredLink,
+    VaultRepository,
+} from './repository.ts';
+
+interface PgPool {
+    query<T = Record<string, unknown>>(text: string, values?: unknown[]): Promise<{ rows: T[]; rowCount: number | null }>;
+    end(): Promise<void>;
+}
+
+function buildCanonicalPath(doc: DmsDocument, asn: number): string {
+    const compact = doc.date.replaceAll('-', '').slice(0, 8).padEnd(8, '0');
+    const year = compact.slice(0, 4);
+    const padded = asn.toString().padStart(6, '0');
+    return `${year}/${doc.docType}/${compact}_ASN${padded}.pdf`;
+}
+
+export class PostgresVaultRepository implements VaultRepository {
+    private readonly connectionString: string;
+    private pool: PgPool | null = null;
+    private workspaceId: string | null = null;
+
+    constructor(connectionString: string) {
+        this.connectionString = connectionString;
+    }
+
+    async init(): Promise<void> {
+        if (this.pool) {
+            return;
+        }
+        const pgModule = (await import('pg')) as { default?: { Pool: new (cfg: { connectionString: string }) => PgPool }; Pool?: new (cfg: { connectionString: string }) => PgPool };
+        const PoolCtor = pgModule.Pool ?? pgModule.default?.Pool;
+        if (!PoolCtor) {
+            throw new Error('pg Pool constructor unavailable');
+        }
+        this.pool = new PoolCtor({ connectionString: this.connectionString });
+
+        await this.pool.query(
+            `CREATE TABLE IF NOT EXISTS invoice_decisions (
+                workspace_id UUID NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+                invoice_id TEXT NOT NULL,
+                invoice_number TEXT NOT NULL,
+                vendor_uid TEXT,
+                iban TEXT NOT NULL,
+                currency CHAR(3) NOT NULL CHECK (currency IN ('CHF', 'EUR', 'USD')),
+                total_minor BIGINT NOT NULL,
+                decision TEXT NOT NULL CHECK (decision IN ('PAY', 'NOT_PAY')),
+                reason TEXT NOT NULL,
+                reread_required BOOLEAN NOT NULL DEFAULT FALSE,
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                PRIMARY KEY (workspace_id, invoice_id)
+            )`,
+        );
+
+        const ws = await this.pool.query<{ id: string }>(
+            `INSERT INTO workspaces (name, slug, base_currency)
+             VALUES ('Singh Global', 'singh-global', 'CHF')
+             ON CONFLICT (slug) DO UPDATE SET name = EXCLUDED.name
+             RETURNING id`,
+        );
+        this.workspaceId = ws.rows[0].id;
+    }
+
+    private getPool(): PgPool {
+        if (!this.pool || !this.workspaceId) {
+            throw new Error('PostgresVaultRepository not initialized');
+        }
+        return this.pool;
+    }
+
+    private wsId(): string {
+        if (!this.workspaceId) {
+            throw new Error('PostgresVaultRepository workspace not initialized');
+        }
+        return this.workspaceId;
+    }
+
+    async isEmpty(): Promise<boolean> {
+        const pool = this.getPool();
+        const ws = this.wsId();
+        const acct = await pool.query<{ cnt: string }>('SELECT COUNT(*) AS cnt FROM bank_accounts WHERE workspace_id = $1', [ws]);
+        const doc = await pool.query<{ cnt: string }>('SELECT COUNT(*) AS cnt FROM documents WHERE workspace_id = $1', [ws]);
+        return Number(acct.rows[0].cnt) === 0 && Number(doc.rows[0].cnt) === 0;
+    }
+
+    private async ensureBankConnection(bankId: BankId): Promise<string> {
+        const pool = this.getPool();
+        const ws = this.wsId();
+        const existing = await pool.query<{ id: string }>(
+            `SELECT id FROM bank_connections WHERE workspace_id = $1 AND bank_id = $2 LIMIT 1`,
+            [ws, bankId],
+        );
+        if (existing.rows.length > 0) {
+            return existing.rows[0].id;
+        }
+        const inserted = await pool.query<{ id: string }>(
+            `INSERT INTO bank_connections (workspace_id, bank_id, connector_type, label)
+             VALUES ($1, $2, 'camt053_folder', $3)
+             RETURNING id`,
+            [ws, bankId, bankId.toUpperCase()],
+        );
+        return inserted.rows[0].id;
+    }
+
+    async upsertStatement(statement: ParsedStatement, _balanced: boolean): Promise<StatementUpsertResult> {
+        const pool = this.getPool();
+        const ws = this.wsId();
+        const connId = await this.ensureBankConnection(statement.bankId);
+        const closeMinor = (statement.closingBalance?.signedMinor ?? 0n).toString();
+        const balanceAsOf = statement.closingBalance?.date ?? null;
+
+        const acctRes = await pool.query<{ id: string }>(
+            `INSERT INTO bank_accounts (workspace_id, bank_connection_id, iban, currency, label, current_balance_minor, balance_as_of)
+             VALUES ($1, $2, $3, $4, $5, $6, $7)
+             ON CONFLICT (workspace_id, iban, currency) DO UPDATE SET
+               current_balance_minor = EXCLUDED.current_balance_minor,
+               balance_as_of = EXCLUDED.balance_as_of
+             RETURNING id`,
+            [ws, connId, statement.accountIban, statement.currency, statement.bankId.toUpperCase(), closeMinor, balanceAsOf],
+        );
+        const accountId = acctRes.rows[0].id;
+
+        const existingJob = await pool.query<{ id: string }>(
+            'SELECT id FROM ingestion_jobs WHERE workspace_id = $1 AND file_sha256 = $2',
+            [ws, statement.fileSha256],
+        );
+
+        let jobId: string;
+        let duplicate = false;
+        if (existingJob.rows.length > 0) {
+            jobId = existingJob.rows[0].id;
+            duplicate = true;
+        } else {
+            const jobRes = await pool.query<{ id: string }>(
+                `INSERT INTO ingestion_jobs (workspace_id, bank_connection_id, source_type, source_name, file_sha256, status, entries_count)
+                 VALUES ($1, $2, 'camt053_xml', $3, $4, 'processed', $5)
+                 RETURNING id`,
+                [ws, connId, statement.sourceFile, statement.fileSha256, statement.transactions.length],
+            );
+            jobId = jobRes.rows[0].id;
+        }
+
+        let insertedTransactions = 0;
+        for (const tx of statement.transactions) {
+            const res = await pool.query(
+                `INSERT INTO transactions (
+                    workspace_id, bank_account_id, ingestion_job_id, booking_status, credit_debit, currency,
+                    amount_minor, booking_date, value_date, acct_svcr_ref, ntry_ref, counterparty_name,
+                    counterparty_iban, qr_reference, qr_reference_type, qr_reference_valid, remittance_info
+                 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+                 ON CONFLICT (bank_account_id, acct_svcr_ref) DO NOTHING`,
+                [
+                    ws,
+                    accountId,
+                    jobId,
+                    tx.bookingStatus,
+                    tx.creditDebit,
+                    tx.currency,
+                    tx.amountMinor.toString(),
+                    tx.bookingDate,
+                    tx.valueDate,
+                    tx.acctSvcrRef,
+                    tx.ntryRef,
+                    tx.counterpartyName,
+                    tx.counterpartyIban,
+                    tx.qrReference,
+                    tx.qrReferenceType,
+                    tx.qrReferenceValid,
+                    tx.remittanceInfo,
+                ],
+            );
+            insertedTransactions += res.rowCount ?? 0;
+        }
+
+        return { duplicate, insertedTransactions };
+    }
+
+    async listAccounts(): Promise<StoredAccount[]> {
+        const pool = this.getPool();
+        const ws = this.wsId();
+        const res = await pool.query<{
+            bank_id: string;
+            iban: string;
+            currency: string;
+            current_balance_minor: string;
+            balance_as_of: Date | string | null;
+            tx_count: string;
+        }>(
+            `SELECT c.bank_id, a.iban, a.currency, a.current_balance_minor, a.balance_as_of,
+                    (SELECT COUNT(*) FROM transactions t WHERE t.bank_account_id = a.id) AS tx_count
+             FROM bank_accounts a
+             JOIN bank_connections c ON c.id = a.bank_connection_id
+             WHERE a.workspace_id = $1
+             ORDER BY a.created_at ASC, a.iban ASC`,
+            [ws],
+        );
+
+        return res.rows.map((r) => ({
+            bankId: r.bank_id as BankId,
+            iban: r.iban,
+            currency: r.currency as Currency,
+            closingBalanceMinor: BigInt(r.current_balance_minor),
+            balanceAsOf: r.balance_as_of instanceof Date ? r.balance_as_of.toISOString().slice(0, 10) : r.balance_as_of,
+            balanced: true,
+            txCount: Number(r.tx_count),
+        }));
+    }
+
+    async listTransactions(): Promise<NormalizedTransaction[]> {
+        const pool = this.getPool();
+        const ws = this.wsId();
+        const res = await pool.query<{
+            bank_id: string;
+            iban: string;
+            booking_status: string;
+            credit_debit: string;
+            currency: string;
+            amount_minor: string;
+            booking_date: Date | string;
+            value_date: Date | string | null;
+            acct_svcr_ref: string;
+            ntry_ref: string | null;
+            counterparty_name: string | null;
+            counterparty_iban: string | null;
+            qr_reference: string | null;
+            qr_reference_type: string | null;
+            qr_reference_valid: boolean | null;
+            remittance_info: string | null;
+        }>(
+            `SELECT c.bank_id, a.iban, t.*
+             FROM transactions t
+             JOIN bank_accounts a ON a.id = t.bank_account_id
+             JOIN bank_connections c ON c.id = a.bank_connection_id
+             WHERE t.workspace_id = $1
+             ORDER BY t.booking_date ASC, t.created_at ASC`,
+            [ws],
+        );
+
+        return res.rows.map((r) => ({
+            bankId: r.bank_id as BankId,
+            accountIban: r.iban,
+            bookingStatus: r.booking_status as 'PENDING' | 'BOOKED',
+            creditDebit: r.credit_debit as 'CRDT' | 'DBIT',
+            currency: r.currency as Currency,
+            amountMinor: BigInt(r.amount_minor),
+            bookingDate: r.booking_date instanceof Date ? r.booking_date.toISOString().slice(0, 10) : String(r.booking_date),
+            valueDate:
+                r.value_date instanceof Date
+                    ? r.value_date.toISOString().slice(0, 10)
+                    : r.value_date,
+            acctSvcrRef: r.acct_svcr_ref,
+            ntryRef: r.ntry_ref,
+            counterpartyName: r.counterparty_name,
+            counterpartyIban: r.counterparty_iban,
+            qrReference: r.qr_reference,
+            qrReferenceType: r.qr_reference_type as 'QRR' | 'SCOR' | null,
+            qrReferenceValid: r.qr_reference_valid,
+            remittanceInfo: r.remittance_info,
+            sourceFile: 'postgres',
+        }));
+    }
+
+    private async ensureCorrespondent(name: string, iban: string | null): Promise<string> {
+        const pool = this.getPool();
+        const ws = this.wsId();
+        const res = await pool.query<{ id: string }>(
+            `INSERT INTO correspondents (workspace_id, name, iban)
+             VALUES ($1, $2, $3)
+             ON CONFLICT (workspace_id, name) DO UPDATE SET iban = COALESCE(EXCLUDED.iban, correspondents.iban)
+             RETURNING id`,
+            [ws, name, iban],
+        );
+        return res.rows[0].id;
+    }
+
+    private async ensureDocType(name: string): Promise<string> {
+        const pool = this.getPool();
+        const ws = this.wsId();
+        const res = await pool.query<{ id: string }>(
+            `INSERT INTO document_types (workspace_id, name)
+             VALUES ($1, $2)
+             ON CONFLICT (workspace_id, name) DO UPDATE SET name = EXCLUDED.name
+             RETURNING id`,
+            [ws, name],
+        );
+        return res.rows[0].id;
+    }
+
+    async insertDocuments(docs: readonly DmsDocument[]): Promise<DocumentInsertResult> {
+        const pool = this.getPool();
+        const ws = this.wsId();
+        const maxRes = await pool.query<{ max_asn: number }>(
+            'SELECT COALESCE(MAX(asn), 0) AS max_asn FROM documents WHERE workspace_id = $1',
+            [ws],
+        );
+        let nextAsn = Number(maxRes.rows[0].max_asn);
+        let insertedCount = 0;
+        let duplicatesSkipped = 0;
+        const resultingDocs: DmsDocument[] = [];
+
+        for (const doc of docs) {
+            const existing = await pool.query<PgDocRow>(
+                `${SELECT_DOCUMENT}
+                 WHERE d.workspace_id = $1 AND d.file_sha256 = $2`,
+                [ws, doc.sha256],
+            );
+            if (existing.rows.length > 0) {
+                duplicatesSkipped += 1;
+                resultingDocs.push(pgRowToDmsDoc(existing.rows[0]));
+                continue;
+            }
+
+            nextAsn = doc.asn > 0 ? Math.max(nextAsn, doc.asn) : nextAsn + 1;
+            const asn = doc.asn > 0 ? doc.asn : nextAsn;
+            const storagePath = doc.storagePath || buildCanonicalPath(doc, asn);
+            const corrId = await this.ensureCorrespondent(doc.correspondent, doc.iban);
+            const typeId = await this.ensureDocType(doc.docType);
+
+            const inserted = await pool.query<{ id: string }>(
+                `INSERT INTO documents (
+                    workspace_id, correspondent_id, document_type_id, asn, title, original_filename,
+                    original_path, archive_pdfa_path, file_sha256, ocr_text, qr_iban, qr_reference,
+                    qr_amount_minor, qr_currency, due_date
+                 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+                 RETURNING id`,
+                [
+                    ws,
+                    corrId,
+                    typeId,
+                    asn,
+                    doc.correspondent,
+                    doc.sourceFile,
+                    doc.sourceFile,
+                    storagePath,
+                    doc.sha256,
+                    doc.excerpt ?? null,
+                    doc.iban,
+                    doc.qrrReference,
+                    doc.amountMinor.toString(),
+                    doc.currency,
+                    doc.date,
+                ],
+            );
+            const docId = inserted.rows[0].id;
+
+            for (const tagName of doc.tags) {
+                const tagRes = await pool.query<{ id: string }>(
+                    `INSERT INTO tags (workspace_id, name)
+                     VALUES ($1, $2)
+                     ON CONFLICT (workspace_id, name) DO UPDATE SET name = EXCLUDED.name
+                     RETURNING id`,
+                    [ws, tagName],
+                );
+                await pool.query(
+                    'INSERT INTO document_tags (document_id, tag_id) VALUES ($1, $2) ON CONFLICT DO NOTHING',
+                    [docId, tagRes.rows[0].id],
+                );
+            }
+
+            insertedCount += 1;
+            resultingDocs.push({ ...doc, asn, storagePath });
+        }
+
+        return { insertedCount, duplicatesSkipped, documents: resultingDocs };
+    }
+
+    async searchDocuments(
+        query: string,
+        options: DocumentSearchOptions = {},
+    ): Promise<{ documents: DmsDocument[]; totalMinor: bigint }> {
+        const pool = this.getPool();
+        const ws = this.wsId();
+        const res = await pool.query<PgDocRow>(
+            `${SELECT_DOCUMENT}
+             WHERE d.workspace_id = $1
+             ORDER BY d.asn ASC`,
+            [ws],
+        );
+
+        const all = res.rows.map(pgRowToDmsDoc);
+        const qUpper = query.trim().toUpperCase();
+        const catUpper = (options.category ?? '').trim().toUpperCase();
+        let documents = all.filter((doc) => {
+            if (catUpper && catUpper !== 'ALL' && doc.docType.toUpperCase() !== catUpper) {
+                return false;
+            }
+            if (!qUpper || qUpper === '*') {
+                return true;
+            }
+            const compact = doc.date.replaceAll('-', '');
+            const haystack = [
+                doc.correspondent,
+                doc.docType,
+                doc.tags.join(','),
+                doc.qrrReference ?? '',
+                doc.iban ?? '',
+                doc.date,
+                compact,
+                doc.excerpt ?? '',
+            ]
+                .join(' ')
+                .toUpperCase();
+            return haystack.includes(qUpper);
+        });
+
+        const sort = options.sort ?? 'newest';
+        documents = [...documents].sort((a, b) => {
+            if (sort === 'sender') return a.correspondent.localeCompare(b.correspondent);
+            if (sort === 'category') return a.docType.localeCompare(b.docType) || b.date.localeCompare(a.date);
+            if (sort === 'amount') return b.amountMinor > a.amountMinor ? 1 : b.amountMinor < a.amountMinor ? -1 : 0;
+            return b.date.localeCompare(a.date) || b.asn - a.asn;
+        });
+
+        let totalMinor = 0n;
+        for (const doc of documents) {
+            totalMinor += doc.amountMinor;
+        }
+        return { documents, totalMinor };
+    }
+
+    async updateDocumentMetadata(asn: number, patch: DocumentMetadataPatch): Promise<DmsDocument | null> {
+        const pool = this.getPool();
+        const ws = this.wsId();
+        const existing = await this.getDocumentByAsn(asn);
+        if (!existing) {
+            return null;
+        }
+        const nextType = patch.docType ?? existing.docType;
+        const nextSender = patch.correspondent?.trim() || existing.correspondent;
+        const nextPath = patch.storagePath ?? existing.storagePath;
+        const corrId = await this.ensureCorrespondent(nextSender, existing.iban);
+        const typeId = await this.ensureDocType(nextType);
+
+        const updated = await pool.query<{ id: string }>(
+            `UPDATE documents
+             SET correspondent_id = $1, document_type_id = $2, title = $3, archive_pdfa_path = $4
+             WHERE workspace_id = $5 AND asn = $6
+             RETURNING id`,
+            [corrId, typeId, nextSender, nextPath, ws, asn],
+        );
+
+        if (patch.tags && updated.rows.length > 0) {
+            const docId = updated.rows[0].id;
+            await pool.query('DELETE FROM document_tags WHERE document_id = $1', [docId]);
+            for (const tagName of patch.tags) {
+                const tagRes = await pool.query<{ id: string }>(
+                    `INSERT INTO tags (workspace_id, name) VALUES ($1, $2)
+                     ON CONFLICT (workspace_id, name) DO UPDATE SET name = EXCLUDED.name
+                     RETURNING id`,
+                    [ws, tagName],
+                );
+                await pool.query(
+                    'INSERT INTO document_tags (document_id, tag_id) VALUES ($1, $2) ON CONFLICT DO NOTHING',
+                    [docId, tagRes.rows[0].id],
+                );
+            }
+        }
+
+        return this.getDocumentByAsn(asn);
+    }
+
+    async listCategoryCounts(): Promise<Record<string, number>> {
+        const pool = this.getPool();
+        const ws = this.wsId();
+        const res = await pool.query<{ doc_type: string; cnt: string }>(
+            `SELECT COALESCE(dt.name, 'RECEIPT') AS doc_type, COUNT(*) AS cnt
+             FROM documents d
+             LEFT JOIN document_types dt ON dt.id = d.document_type_id
+             WHERE d.workspace_id = $1
+             GROUP BY doc_type`,
+            [ws],
+        );
+        const counts: Record<string, number> = {};
+        for (const r of res.rows) {
+            counts[r.doc_type] = Number(r.cnt);
+        }
+        return counts;
+    }
+
+    async getDocumentByAsn(asn: number): Promise<DmsDocument | null> {
+        const pool = this.getPool();
+        const ws = this.wsId();
+        const res = await pool.query<PgDocRow>(
+            `${SELECT_DOCUMENT}
+             WHERE d.workspace_id = $1 AND d.asn = $2`,
+            [ws, asn],
+        );
+        return res.rows.length > 0 ? pgRowToDmsDoc(res.rows[0]) : null;
+    }
+
+    async saveLinks(links: readonly DmsTransactionLink[]): Promise<void> {
+        const pool = this.getPool();
+        const ws = this.wsId();
+
+        for (const link of links) {
+            const docRes = await pool.query<{ id: string }>(
+                'SELECT id FROM documents WHERE workspace_id = $1 AND asn = $2',
+                [ws, link.asn],
+            );
+            const txRes = await pool.query<{ id: string }>(
+                'SELECT id FROM transactions WHERE workspace_id = $1 AND acct_svcr_ref = $2',
+                [ws, link.txRef],
+            );
+            if (docRes.rows.length === 0 || txRes.rows.length === 0) {
+                continue;
+            }
+            const strategyDb = link.strategy === 'EXACT_QRR' ? 'exact_qr' : 'iban_amount_date';
+            await pool.query(
+                `INSERT INTO document_transaction_links (workspace_id, document_id, transaction_id, match_strategy, confidence, review_status)
+                 VALUES ($1, $2, $3, $4, $5, 'auto_confirmed')
+                 ON CONFLICT (document_id, transaction_id) DO UPDATE SET
+                   match_strategy = EXCLUDED.match_strategy,
+                   confidence = EXCLUDED.confidence`,
+                [ws, docRes.rows[0].id, txRes.rows[0].id, strategyDb, link.confidence],
+            );
+        }
+    }
+
+    async listLinks(): Promise<StoredLink[]> {
+        const pool = this.getPool();
+        const ws = this.wsId();
+        const res = await pool.query<{
+            asn: number;
+            bank_id: string;
+            acct_svcr_ref: string;
+            match_strategy: string;
+            confidence: string;
+        }>(
+            `SELECT d.asn, c.bank_id, t.acct_svcr_ref, l.match_strategy, l.confidence::text AS confidence
+             FROM document_transaction_links l
+             JOIN documents d ON d.id = l.document_id
+             JOIN transactions t ON t.id = l.transaction_id
+             JOIN bank_accounts a ON a.id = t.bank_account_id
+             JOIN bank_connections c ON c.id = a.bank_connection_id
+             WHERE l.workspace_id = $1
+             ORDER BY d.asn ASC`,
+            [ws],
+        );
+
+        return res.rows.map((r) => ({
+            asn: r.asn,
+            bankId: r.bank_id as BankId,
+            txRef: r.acct_svcr_ref,
+            strategy: r.match_strategy === 'exact_qr' ? 'EXACT_QRR' : 'AMOUNT_DATE',
+            confidence: Number(r.confidence).toFixed(3),
+        }));
+    }
+
+    async upsertInvoiceDecisions(
+        invoices: readonly ExtractedInvoice[],
+        decisions: readonly InvoiceDecision[],
+    ): Promise<void> {
+        const pool = this.getPool();
+        const ws = this.wsId();
+        const byId = new Map(invoices.map((i) => [i.id, i]));
+
+        for (const d of decisions) {
+            const inv = byId.get(d.invoiceId);
+            if (!inv) {
+                continue;
+            }
+            await pool.query(
+                `INSERT INTO invoice_decisions (
+                    workspace_id, invoice_id, invoice_number, vendor_uid, iban, currency, total_minor, decision, reason, reread_required
+                 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+                 ON CONFLICT (workspace_id, invoice_id) DO NOTHING`,
+                [ws, inv.id, inv.invoiceNumber, inv.vendorUid, inv.iban, inv.currency, inv.totalMinor.toString(), d.decision, d.reason, d.rereadRequired],
+            );
+        }
+    }
+
+    async listInvoiceDecisions(): Promise<StoredInvoiceCheck[]> {
+        const pool = this.getPool();
+        const ws = this.wsId();
+        const res = await pool.query<{
+            invoice_id: string;
+            invoice_number: string;
+            vendor_uid: string | null;
+            iban: string;
+            currency: string;
+            total_minor: string;
+            decision: string;
+            reason: string;
+            reread_required: boolean;
+        }>('SELECT * FROM invoice_decisions WHERE workspace_id = $1 ORDER BY invoice_id ASC', [ws]);
+
+        return res.rows.map((r) => ({
+            invoiceId: r.invoice_id,
+            invoiceNumber: r.invoice_number,
+            vendorUid: r.vendor_uid,
+            iban: r.iban,
+            currency: r.currency as Currency,
+            totalMinor: BigInt(r.total_minor),
+            decision: r.decision as 'PAY' | 'NOT_PAY',
+            reason: r.reason as TriageReason,
+            rereadRequired: r.reread_required,
+        }));
+    }
+
+    async updateInvoiceDecision(
+        invoiceId: string,
+        decision: 'PAY' | 'NOT_PAY',
+        reason?: TriageReason,
+    ): Promise<StoredInvoiceCheck | null> {
+        const pool = this.getPool();
+        const ws = this.wsId();
+        const nextReason: TriageReason = reason ?? (decision === 'PAY' ? 'OK' : 'BLACKLISTED');
+        const res = await pool.query(
+            `UPDATE invoice_decisions
+             SET decision = $1, reason = $2, reread_required = FALSE, updated_at = now()
+             WHERE workspace_id = $3 AND invoice_id = $4`,
+            [decision, nextReason, ws, invoiceId],
+        );
+        if ((res.rowCount ?? 0) === 0) {
+            return null;
+        }
+        const all = await this.listInvoiceDecisions();
+        return all.find((x) => x.invoiceId === invoiceId) ?? null;
+    }
+
+    async recordAudit(entry: RepositoryAuditEntry): Promise<void> {
+        const pool = this.getPool();
+        const ws = this.wsId();
+        await pool.query(
+            'INSERT INTO audit_logs (workspace_id, actor_type, action, entity_type, metadata) VALUES ($1, $2, $3, $4, $5::jsonb)',
+            [ws, entry.actorType, entry.action, entry.entityType, JSON.stringify(entry.metadata ?? {})],
+        );
+    }
+
+    async listAuditCount(): Promise<number> {
+        const pool = this.getPool();
+        const ws = this.wsId();
+        const res = await pool.query<{ cnt: string }>('SELECT COUNT(*) AS cnt FROM audit_logs WHERE workspace_id = $1', [ws]);
+        return Number(res.rows[0].cnt);
+    }
+
+    async close(): Promise<void> {
+        if (this.pool) {
+            await this.pool.end();
+            this.pool = null;
+            this.workspaceId = null;
+        }
+    }
+}
+
+/** Every document read must include tags_csv; pgRowToDmsDoc depends on it. */
+const SELECT_DOCUMENT = `SELECT d.*, c.name AS correspondent_name, dt.name AS doc_type_name,
+        COALESCE((SELECT string_agg(tg.name, ',' ORDER BY tg.name) FROM document_tags dtg JOIN tags tg ON tg.id = dtg.tag_id WHERE dtg.document_id = d.id), '') AS tags_csv
+    FROM documents d
+    LEFT JOIN correspondents c ON c.id = d.correspondent_id
+    LEFT JOIN document_types dt ON dt.id = d.document_type_id`;
+
+interface PgDocRow {
+    asn: number;
+    file_sha256: string;
+    due_date: Date | string | null;
+    doc_type_name: string | null;
+    correspondent_name: string | null;
+    title: string;
+    qr_currency: string | null;
+    qr_amount_minor: string | null;
+    qr_reference: string | null;
+    qr_iban: string | null;
+    ocr_text: string | null;
+    tags_csv: string;
+    archive_pdfa_path: string | null;
+    original_path: string;
+}
+
+function pgRowToDmsDoc(row: PgDocRow): DmsDocument {
+    const date =
+        row.due_date instanceof Date
+            ? row.due_date.toISOString().slice(0, 10)
+            : (row.due_date ?? '2026-11-01');
+    const ccy = (row.qr_currency ?? 'CHF').trim();
+    const currency: Currency = ccy === 'EUR' || ccy === 'USD' ? ccy : 'CHF';
+    return {
+        asn: row.asn,
+        sha256: row.file_sha256.trim(),
+        date,
+        docType: (row.doc_type_name ?? 'RECEIPT') as DmsDocType,
+        correspondent: row.correspondent_name ?? row.title,
+        currency,
+        amountMinor: BigInt(row.qr_amount_minor ?? '0'),
+        qrrReference: row.qr_reference,
+        iban: row.qr_iban,
+        tags: row.tags_csv
+            .split(',')
+            .map((t) => t.trim())
+            .filter(Boolean),
+        storagePath: row.archive_pdfa_path ?? '',
+        status: 'A' as DmsDocStatus,
+        sourceFile: row.original_path,
+        excerpt: row.ocr_text ?? null,
+    };
+}

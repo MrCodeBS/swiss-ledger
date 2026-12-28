@@ -1,0 +1,152 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+BIN_DIR="$ROOT_DIR/bin"
+TEST_DIR="$ROOT_DIR/test"
+TMP_OUT="$(mktemp)"
+TMP_TRIAGE="$(mktemp)"
+TMP_CAT="$(mktemp)"
+TMP_DMS="$(mktemp)"
+rm -f "$TMP_CAT"
+trap 'rm -f "$TMP_OUT" "$TMP_TRIAGE" "$TMP_CAT" "$TMP_DMS"' EXIT
+
+# Name the failed check and show what the programs wrote. Sections that expect
+# a non-zero exit code run under "set +e" and are not reported.
+report_failure() {
+    case "$-" in *e*) ;; *) return 0 ;; esac
+    echo "FAILED at run_tests.sh line $1: $2" >&2
+    for f in "$TMP_OUT" "$TMP_TRIAGE" "$TMP_CAT" "$TMP_DMS"; do
+        if [ -s "$f" ]; then echo "--- $f" >&2; cat -A "$f" >&2; fi
+    done
+    for v in rollup_out tax_out housing_out letter_out util_out word_out hint_out tags_out; do
+        if [ -n "${!v:-}" ]; then echo "--- $v" >&2; echo "${!v}" >&2; fi
+    done
+}
+trap 'report_failure "$LINENO" "$BASH_COMMAND"' ERR
+
+out_valid="$(printf '210000000003139471430009017\n' | "$BIN_DIR/qr_mod10")"
+if [ "$out_valid" != "VALID" ]; then
+    echo "Expected VALID for SIX test vector, got: $out_valid" >&2
+    exit 1
+fi
+
+set +e
+out_invalid="$(printf '210000000003139471430009018\n' | "$BIN_DIR/qr_mod10")"
+rc_invalid=$?
+set -e
+if [ "$rc_invalid" -eq 0 ] || [ "$out_invalid" != "INVALID|7" ]; then
+    echo "Expected INVALID|7 for tampered QRR, got ($rc_invalid): $out_invalid" >&2
+    exit 1
+fi
+
+rollup_out="$(printf 'OPEN|4250.00\nDBIT|342.80\nDBIT|64.50\nCLOSE|3842.70\n' | "$BIN_DIR/ledger_rollup")"
+echo "$rollup_out" | grep -q "STATUS=BALANCED"
+
+"$BIN_DIR/batch_settle" "$TEST_DIR/sample_batch.dat" "$TMP_OUT"
+grep -q "COMPUTED_CLOSE=3842.70" "$TMP_OUT"
+grep -q "DUPLICATES_SKIPPED=0" "$TMP_OUT"
+grep -q "INVALID_QRR=0" "$TMP_OUT"
+grep -q "STATUS=BALANCED" "$TMP_OUT"
+
+set +e
+"$BIN_DIR/batch_settle" "$TEST_DIR/sample_batch_dup.dat" "$TMP_OUT"
+rc_dup=$?
+set -e
+if [ "$rc_dup" -ne 4 ]; then
+    echo "Expected RC=4 (RC-WARN) on duplicate batch ref, got: $rc_dup" >&2
+    exit 1
+fi
+grep -q "COMPUTED_CLOSE=3842.70" "$TMP_OUT"
+grep -q "DUPLICATES_SKIPPED=1" "$TMP_OUT"
+grep -q "STATUS=BALANCED" "$TMP_OUT"
+
+set +e
+"$BIN_DIR/batch_settle" "$TEST_DIR/does_not_exist.dat" "$TMP_OUT" >/dev/null 2>&1
+rc_missing=$?
+set -e
+if [ "$rc_missing" -ne 12 ]; then
+    echo "Expected RC=12 (RC-IO-ERR) on missing batch file, got: $rc_missing" >&2
+    exit 1
+fi
+
+set +e
+"$BIN_DIR/invoice_triage" "$TEST_DIR/sample_invoices.dat" "$TEST_DIR/sample_blacklist.dat" "$TEST_DIR/sample_paid.dat" "$TMP_TRIAGE"
+rc_triage=$?
+set -e
+if [ "$rc_triage" -ne 8 ]; then
+    echo "Expected RC=8 (RC-MISMATCH) for mixed triage batch, got: $rc_triage" >&2
+    exit 1
+fi
+grep -q "DECISION|INV-001|PAY|OK|REREAD=N" "$TMP_TRIAGE"
+grep -q "DECISION|INV-002|NOT_PAY|INVALID_IBAN|REREAD=Y" "$TMP_TRIAGE"
+grep -q "DECISION|INV-003|NOT_PAY|INVALID_UID|REREAD=Y" "$TMP_TRIAGE"
+grep -q "DECISION|INV-004|NOT_PAY|VAT_MATH_MISMATCH|REREAD=N" "$TMP_TRIAGE"
+grep -q "DECISION|INV-005|NOT_PAY|QR_TEXT_MISMATCH|REREAD=N" "$TMP_TRIAGE"
+grep -q "DECISION|INV-006|NOT_PAY|BLACKLISTED|REREAD=N" "$TMP_TRIAGE"
+grep -q "PAY_COUNT=1" "$TMP_TRIAGE"
+grep -q "NOT_PAY_COUNT=5" "$TMP_TRIAGE"
+grep -q "REREAD_COUNT=2" "$TMP_TRIAGE"
+
+set +e
+"$BIN_DIR/invoice_triage" "$TEST_DIR/missing_inv.dat" "$TEST_DIR/sample_blacklist.dat" "$TEST_DIR/sample_paid.dat" "$TMP_TRIAGE" >/dev/null 2>&1
+rc_triage_io=$?
+set -e
+if [ "$rc_triage_io" -ne 12 ]; then
+    echo "Expected RC=12 (RC-IO-ERR) on missing invoices file, got: $rc_triage_io" >&2
+    exit 1
+fi
+
+"$BIN_DIR/dms_catalog" INGEST "$TEST_DIR/sample_docs_in.dat" "$TMP_CAT" "$TMP_DMS"
+grep -q "BRAND=SINGH GLOBAL" "$TMP_DMS"
+grep -q "INGESTED=3" "$TMP_DMS"
+grep -q "LAST_ASN=000003" "$TMP_DMS"
+
+set +e
+"$BIN_DIR/dms_catalog" INGEST "$TEST_DIR/sample_docs_in.dat" "$TMP_CAT" "$TMP_DMS"
+rc_dms_dup=$?
+set -e
+if [ "$rc_dms_dup" -ne 4 ]; then
+    echo "Expected RC=4 on repeat DMS ingest, got: $rc_dms_dup" >&2
+    exit 1
+fi
+grep -q "DUPLICATES_SKIPPED=3" "$TMP_DMS"
+
+"$BIN_DIR/dms_catalog" SEARCH "$TMP_CAT" "EWZ" "$TMP_DMS"
+grep -q "MATCH_COUNT=1" "$TMP_DMS"
+grep -q "TOTAL_AMOUNT=342.80" "$TMP_DMS"
+
+"$BIN_DIR/dms_catalog" MATCH "$TMP_CAT" "$TEST_DIR/sample_batch.dat" "$TMP_DMS"
+grep -q "LINK|ASN=000002|TX=ZKB-REF-20261104-8812|STRATEGY=EXACT_QRR|CONF=1.000" "$TMP_DMS"
+grep -q "LINK|ASN=000001|TX=ZKB-REF-20261109-9941|STRATEGY=AMOUNT_DATE|CONF=0.850" "$TMP_DMS"
+grep -q "LINKED_COUNT=2" "$TMP_DMS"
+
+tax_out="$(printf 'FILENAME|scan-01.pdf\nDATE|2026-11-15\nSteueramt der Stadt Zuerich\nSteuererklaerung 2026\nFrist 31.03.2027\n' | "$BIN_DIR/doc_classify")"
+echo "$tax_out" | grep -q "CATEGORY=TAX"
+echo "$tax_out" | grep -q "SENDER=Steueramt"
+echo "$tax_out" | grep -q "TAGS=.*action-required"
+echo "$tax_out" | grep -q "ARCHIVE_DIR=2026/TAX"
+
+housing_out="$(printf 'FILENAME|rent.pdf\nDATE|2026-11-01\nWincasa AG Nebenkostenabrechnung Mietwohnung\n' | "$BIN_DIR/doc_classify")"
+echo "$housing_out" | grep -q "CATEGORY=HOUSING"
+echo "$housing_out" | grep -q "SENDER=Wincasa AG"
+
+letter_out="$(printf 'FILENAME|note.txt\nDATE|2026-11-02\nGuten Tag Vielen Dank fuer Ihren Besuch.\n' | "$BIN_DIR/doc_classify")"
+echo "$letter_out" | grep -q "CATEGORY=LETTER"
+
+# Each keyword group scores once: repeated invoice words must not outvote the utility.
+util_out="$(printf 'DATE|2026-11-02\nSwisscom Mobilfunk Rechnung Rechnung Rechnungsnummer 5 MWST 8.1\n' | "$BIN_DIR/doc_classify")"
+echo "$util_out" | grep -q "CATEGORY=UTILITIES"
+
+# Short names match whole words only (UBS in Substanz, ARZT in Schwarztor).
+word_out="$(printf 'DATE|2026-11-02\nSubstanz am Schwarztor, Kunststoffs, privater Brief\n' | "$BIN_DIR/doc_classify")"
+echo "$word_out" | grep -q "CATEGORY=LETTER"
+echo "$word_out" | grep -q "^SENDER= *$"
+
+hint_out="$(printf 'DATE|2026-11-02\nHINT|INVOICE\nGuten Tag\n' | "$BIN_DIR/doc_classify")"
+echo "$hint_out" | grep -q "CATEGORY=INVOICE"
+
+tags_out="$(printf 'DATE|2026-11-02\nQRR|210000000003139471430009017\nEinwohnerkontrolle Spende Frist Kuendigung\n' | "$BIN_DIR/doc_classify")"
+echo "$tags_out" | grep -q "TAGS=2026,government,qr-bill,tax-deductible,action-required,cancellation$"
+
+echo "cobol-ledger tests passed"

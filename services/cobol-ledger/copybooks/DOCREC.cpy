@@ -1,0 +1,30 @@
+*> Fixed 320-byte Paperless DMS catalog record layout for Singh Global.
+01 DOC-RECORD.
+   05 DOC-ASN               PIC 9(06).
+   05 DOC-SHA256            PIC X(64).
+   05 DOC-DATE              PIC X(08).
+   05 DOC-TYPE              PIC X(16).
+      88 DOC-IS-INVOICE     VALUE "INVOICE".
+      88 DOC-IS-RECEIPT     VALUE "RECEIPT".
+      88 DOC-IS-STMT        VALUE "BANK_STMT".
+      88 DOC-IS-TAX         VALUE "TAX".
+      88 DOC-IS-CONTRACT    VALUE "CONTRACT".
+      88 DOC-IS-LETTER      VALUE "LETTER".
+      88 DOC-IS-INSURANCE   VALUE "INSURANCE".
+      88 DOC-IS-UTILITIES   VALUE "UTILITIES".
+      88 DOC-IS-HOUSING     VALUE "HOUSING".
+      88 DOC-IS-HEALTH      VALUE "HEALTH".
+      88 DOC-IS-EMPLOYMENT  VALUE "EMPLOYMENT".
+      88 DOC-IS-GOV         VALUE "GOVERNMENT".
+   05 DOC-CORRESPONDENT     PIC X(32).
+   05 DOC-CURRENCY          PIC X(03).
+   05 DOC-AMOUNT            PIC 9(13)V99.
+   05 DOC-QRR               PIC X(27).
+   05 DOC-IBAN              PIC X(34).
+   05 DOC-TAGS              PIC X(48).
+   05 DOC-STORAGE-PATH      PIC X(64).
+   05 DOC-STATUS            PIC X(01).
+      88 DOC-ARCHIVED       VALUE "A".
+      88 DOC-MATCHED        VALUE "M".
+      88 DOC-UNMATCHED      VALUE "U".
+   05 FILLER                PIC X(02).
