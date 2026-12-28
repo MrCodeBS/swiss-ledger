@@ -76,11 +76,30 @@ jobs:
 
   docker-build:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      COMPOSE_FILE: deploy/docker/docker-compose.yml
+      SCAN_FOLDER: ${{ github.workspace }}/scans
+      BANK_FOLDER: ${{ github.workspace }}/bank-imports
+      ZEFIX_CHECK: "off"
+      APP_PASSWORD: ci-only-test-password
     steps:
       - uses: actions/checkout@v4
 
-      - name: Build multi-stage Docker image
-        run: docker build -t singhglobal:ci .
+      - name: Build the image
+        run: docker build -t ghcr.io/mrcodebs/swiss-ledger:latest .
+
+      - name: Start the ready-made setup with the image just built
+        run: |
+          mkdir -p bank-imports scans/{done,failed}
+          docker compose up -d --pull never --wait --wait-timeout 120
+
+      - name: Check that documents survive replacing the container
+        run: bash deploy/raspi/smoke_test.sh
+
+      - name: Show logs
+        if: failure()
+        run: docker compose logs --tail 100
 
   raspberry-pi:
     runs-on: ubuntu-24.04-arm
