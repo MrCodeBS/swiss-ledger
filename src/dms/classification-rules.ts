@@ -30,6 +30,50 @@ export const CATEGORY_RULES: readonly CategoryRule[] = [
         ],
     },
     {
+        type: 'CERTIFICATE',
+        groups: [
+            {
+                weight: 4,
+                keywords: [
+                    'ARBEITSZEUGNIS', 'ZWISCHENZEUGNIS', 'ARBEITSBESTAETIGUNG', 'FAEHIGKEITSZEUGNIS', 'SCHULZEUGNIS',
+                    'NOTENAUSWEIS', 'KURSBESTAETIGUNG', 'TEILNAHMEBESTAETIGUNG', 'CERTIFICAT_DE_TRAVAIL',
+                    'CERTIFICATE_OF_COMPLETION',
+                ],
+            },
+            { weight: 2, keywords: ['_ZERTIFIKAT_', '_CERTIFICATE_', '_CERTIFICAT_', '_DIPLOM_', '_DIPLOMA_', '_ZEUGNIS_'] },
+            {
+                weight: 2,
+                keywords: [
+                    '_ERFOLGREICH_ABGESCHLOSSEN_', '_ERFOLGREICH_ABSOLVIERT_', '_ERFOLGREICH_BESTANDEN_',
+                    '_ERFOLGREICH_TEILGENOMMEN_', '_PRUEFUNG_BESTANDEN_', 'SUCCESSFULLY_COMPLETED',
+                ],
+            },
+        ],
+    },
+    {
+        // Statutes mention contracts, authorities and much more, so company
+        // papers need several groups to outweigh those words.
+        type: 'COMPANY',
+        groups: [
+            {
+                weight: 4,
+                keywords: [
+                    '_STATUTEN_', 'GRUENDUNGSPROTOKOLL', 'GRUENDUNGSURKUNDE', 'GRUENDUNGSVERSAMMLUNG',
+                    'HANDELSREGISTERAUSZUG', '_AUSZUG_AUS_DEM_HANDELSREG', 'GESELLSCHAFTSVERTRAG',
+                    'ARTICLES_OF_ASSOCIATION', '_AKTIENBUCH_', '_ANTEILBUCH_',
+                ],
+            },
+            {
+                weight: 2,
+                keywords: [
+                    '_OEFFENTLICHE_URKUNDE_', 'STAMMKAPITAL', 'STAMMANTEIL', 'NAMENAKTIEN', 'INHABERAKTIEN',
+                    'GESELLSCHAFTERVERSAMMLUNG',
+                ],
+            },
+            { weight: 2, keywords: ['GRUENDUNGSAKT', '_GRUENDERIN', 'REVISIONSSTELLE', '_OPTING_OUT_'] },
+        ],
+    },
+    {
         type: 'GOVERNMENT',
         groups: [
             {
@@ -54,7 +98,7 @@ export const CATEGORY_RULES: readonly CategoryRule[] = [
                 weight: 4,
                 keywords: [
                     '_ARZT', 'ZAHNARZT', '_SPITAL', 'UNIVERSITAETSSPITAL', 'KLINIK', 'APOTHEKE', 'LABORBERICHT',
-                    '_BEFUND', '_REZEPT_', '_BEHANDLUNG', 'RUECKFORDERUNGSBELEG',
+                    '_BEFUND', '_REZEPT_', '_BEHANDLUNG', 'RUECKFORDERUNGSBELEG', 'ARZTZEUGNIS', '_AERZTLICHES_ZEUGNIS_',
                 ],
             },
             { weight: 2, keywords: ['_PATIENT', 'MEDIZIN', 'DIAGNOS'] },
@@ -102,10 +146,12 @@ export const CATEGORY_RULES: readonly CategoryRule[] = [
     {
         type: 'EMPLOYMENT',
         groups: [
+            // A CV mentions every trade its owner has worked in.
+            { weight: 9, keywords: ['LEBENSLAUF', 'CURRICULUM_VITAE', '_CV_'] },
             {
                 weight: 4,
                 keywords: [
-                    'LOHNABRECHNUNG', 'ARBEITSVERTRAG', 'ARBEITSZEUGNIS', 'LOHNZAHLUNG', '_SALAER', '_GEHALT_',
+                    'LOHNABRECHNUNG', 'ARBEITSVERTRAG', 'LOHNZAHLUNG', '_SALAER', '_GEHALT_',
                     'GEHALTSABRECHNUNG', 'FERIENSALDO', 'BONUSVEREINBARUNG', '_PAYSLIP_', 'EMPLOYMENT_CONTRACT',
                 ],
             },

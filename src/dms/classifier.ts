@@ -16,7 +16,7 @@ import {
 } from './classification-rules.ts';
 import { findEmbeddedQrBillPayload } from './extractor.ts';
 import { parseSwissQrBillPayload } from './qr-bill-parser.ts';
-import { DMS_DOC_TYPES, type DmsDocType } from './vault.ts';
+import { DMS_DOC_TYPES, type DmsDocType, type GuessedField } from './vault.ts';
 
 export interface ClassifiedDocument {
     docType: DmsDocType;
@@ -28,6 +28,8 @@ export interface ClassifiedDocument {
     iban: string | null;
     tags: string[];
     excerpt: string | null;
+    /** Details that were not in the document. */
+    guessed: GuessedField[];
     engine: 'gnucobol' | 'ts-fallback';
 }
 
@@ -95,8 +97,11 @@ export function findDate(combined: string): string | null {
     return null;
 }
 
-function detectDate(combined: string): string {
-    return findDate(combined) ?? new Date().toISOString().slice(0, 10);
+const BIRTH_DATE =
+    /(?:\bgeb\.|\bgeboren(?:\s+am)?|geburtsdatum|\bborn(?:\s+on)?|date of birth)[\s:]*(?:\d{4}-\d{2}-\d{2}|\d{1,2}\.\s?(?:\d{1,2}\.|\p{L}{3,9})\s?\d{4})/giu;
+
+function detectDate(combined: string): string | null {
+    return findDate(combined.replace(BIRTH_DATE, ' '));
 }
 
 const CURRENCY = String.raw`(?<![A-Za-z])(?:CHF|EUR|USD|S?Fr\.|€)`;
@@ -208,7 +213,8 @@ function detectQrr(text: string): string | null {
     return null;
 }
 
-function cleanFilenameStem(filename: string): string {
+/** The sender's name when the document itself doesn't say. */
+export function cleanFilenameStem(filename: string): string {
     const base = filename.replace(/\.[^.]+$/, '');
     const spaced = base.replace(/[_-]+/g, ' ').replace(/\b20\d{2}(?:\s\d{2}(?:\s\d{2})?)?\b/g, '').trim();
     if (!spaced) return 'Unknown Sender';
@@ -222,13 +228,46 @@ function cleanFilenameStem(filename: string): string {
 const PAYMENT_DETAILS = /bankverbindung|\biban\b|\bbic\b|\bswift\b|\bkonto(?:nummer|inhaber|-nr)?\b|zahlbar an|zugunsten|einzahlung/i;
 const ORGANISATION = /\b(AG|GmbH|SA|Sàrl|Genossenschaft|Amt|Bank|Stiftung|Verein)\b/;
 const LETTERHEAD_LINES = 12;
+const ISSUED_BY = /(?:ausgestellt von|ausgestellt durch|verliehen von|verliehen durch|issued by|awarded by|délivré par)[\s:]+(\S.*)/i;
+const TITLE_BEFORE_NAME =
+    /^(?:(?:Statuten|Gründungsprotokoll|Gründungsurkunde|Protokoll|Handelsregisterauszug|Auszug|Diplom|Zertifikat|Zeugnis|Arbeitszeugnis)\s+)?(?:(?:der|die|des|das|von|vom)\s+)?/;
+const INSTITUTION =
+    /(?:schule|universität|akademie|institut|notariat|handelsregisteramt|grundbuchamt|zivilstandsamt|konkursamt)(?!\p{L})|\b(?:university|academy|college|institute|école|université)\b/iu;
+const SMALL_WORDS = new Set(['für', 'und', 'der', 'die', 'des', 'am', 'im', 'in', 'of', 'for', 'and', 'the', 'de', 'la', 'du', 'et']);
+
+/** "Statuten der Muster GmbH mit Sitz in Bern" becomes "Muster GmbH". */
+function toSenderName(line: string): string {
+    const name = line
+        .replace(TITLE_BEFORE_NAME, '')
+        .replace(/(?:,|\s+mit Sitz\s|\s+(?:am|on|den|le)\s+\d).*$/i, '')
+        .replace(/[.:;\s]+$/, '');
+    return (name.length >= 4 ? name : line).slice(0, 32).trim();
+}
+
+/** A school or an office on a line of its own, not a sentence that mentions one. */
+function isInstitution(line: string): boolean {
+    const words = toSenderName(line).split(/\s+/);
+    return INSTITUTION.test(line) && !line.includes(':') && words.length <= 6 && words.every((w) => /^[\p{Lu}\d&(–-]/u.test(w) || SMALL_WORDS.has(w));
+}
 
 function findKnownSender(text: string): KnownSender | undefined {
     const corpus = toCorpus(toCorpusWords(text));
     return KNOWN_SENDERS.find((s) => containsAny(corpus, s.keywords));
 }
 
-function detectSender(text: string, filename: string): { name: string; defaultType?: DmsDocType } {
+interface Sender {
+    name: string;
+    defaultType?: DmsDocType;
+    guessed?: boolean;
+}
+
+const CV_TITLE = /(?<!\p{L})(?:lebenslauf|curriculum[\s_-]+vitae|cv)(?!\p{L})/iu;
+
+function detectSender(text: string, filename: string): Sender {
+    // The companies in a CV are former employers, not the sender.
+    const isCv = CV_TITLE.test(filename) || text.split(/\r?\n/).filter((l) => l.trim()).slice(0, LETTERHEAD_LINES).some((l) => l.trim().length <= 48 && CV_TITLE.test(l));
+    if (isCv) return { name: cleanFilenameStem(filename.replace(CV_TITLE, ' ')), guessed: true };
+
     const corrHeader = /^correspondent[ \t]*:[ \t]*(\S.*)$/im.exec(text);
     if (corrHeader) {
         return { name: corrHeader[1].trim().slice(0, 32) };
@@ -237,6 +276,14 @@ function detectSender(text: string, filename: string): { name: string; defaultTy
     const fromHeader = /^from[ \t]*:[ \t]*"?([^"<\r\n]+)/im.exec(text);
     if (fromHeader?.[1].trim() && !fromHeader[1].includes('@')) {
         return { name: fromHeader[1].trim().slice(0, 32) };
+    }
+
+    const issuedBy = ISSUED_BY.exec(text);
+    if (issuedBy) {
+        const known = findKnownSender(issuedBy[1]);
+        const name = toSenderName(issuedBy[1].trim());
+        if (known) return known;
+        if (/^[\p{Lu}\d]/u.test(name)) return { name };
     }
 
     // The issuer is named before its payment details, so read top-down and skip
@@ -248,19 +295,24 @@ function detectSender(text: string, filename: string): { name: string; defaultTy
     const candidates = lines.filter(
         (l, i) => !PAYMENT_DETAILS.test(l) && !(i > 0 && PAYMENT_DETAILS.test(lines[i - 1]) && lines[i - 1].endsWith(':')),
     );
-    const scan = (part: readonly string[]): { name: string; defaultType?: DmsDocType } | undefined => {
+    const scan = (part: readonly string[]): Sender | undefined => {
         for (const line of part) {
             const known = findKnownSender(line);
             if (known) return known;
-            if (line.length >= 4 && line.length <= 48 && ORGANISATION.test(line)) return { name: line.slice(0, 32) };
+            if (line.length >= 4 && line.length <= 80 && isInstitution(line)) return { name: toSenderName(line) };
+            if (line.length >= 4 && toSenderName(line).length <= 48 && line.length <= 80 && ORGANISATION.test(line)) return { name: toSenderName(line) };
         }
         return undefined;
     };
 
+    const knownInName = findKnownSender(filename);
+    const fromFilename = knownInName && { ...knownInName, guessed: lines.length === 0 };
+    // A company named further down can be anyone, so that is only a guess.
+    const mentioned = scan(candidates.slice(LETTERHEAD_LINES));
     return (
         scan(candidates.slice(0, LETTERHEAD_LINES)) ??
-        findKnownSender(filename) ??
-        scan(candidates.slice(LETTERHEAD_LINES)) ?? { name: cleanFilenameStem(filename) }
+        fromFilename ??
+        (mentioned && { ...mentioned, guessed: true }) ?? { name: cleanFilenameStem(filename), guessed: true }
     );
 }
 
@@ -367,7 +419,8 @@ export function classifyAndExtractDocument(input: {
         }
     }
 
-    const date = detectDate(`${filename}\n${text}`);
+    const foundDate = detectDate(`${filename}\n${text}`);
+    const date = foundDate ?? new Date().toISOString().slice(0, 10);
     const detectedMoney = detectAmount(text);
     const currency = qrCurrency ?? detectedMoney.currency;
     const amountMinor = qrAmountMinor !== null && qrAmountMinor > 0n ? qrAmountMinor : detectedMoney.amountMinor;
@@ -382,7 +435,10 @@ export function classifyAndExtractDocument(input: {
         .join(' ');
     const excerpt = firstLines ? firstLines.slice(0, 280) : null;
 
-    const sender = qrCreditor ? { name: qrCreditor.slice(0, 32) } : detectSender(text, filename);
+    const sender: Sender = qrCreditor ? { name: qrCreditor.slice(0, 32) } : detectSender(text, filename);
+    const guessed: GuessedField[] = [];
+    if (sender.guessed) guessed.push('sender');
+    if (!foundDate) guessed.push('date');
     // A decoded QR-bill is a bill even when no keyword says so.
     const hint = qrAmountMinor !== null ? 'INVOICE' : sender.defaultType;
 
@@ -409,6 +465,7 @@ export function classifyAndExtractDocument(input: {
         iban,
         tags: cobol?.tags ?? buildAutoTags(corpus, date, docType, Boolean(qrrReference)),
         excerpt,
+        guessed,
         engine: cobol ? 'gnucobol' : 'ts-fallback',
     };
 }
