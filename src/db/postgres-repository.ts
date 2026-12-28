@@ -1,3 +1,4 @@
+import { type AuditEntry, nextAuditEntry } from '../audit/audit-log.ts';
 import type { DmsDocStatus, DmsDocType, DmsDocument, DmsTransactionLink } from '../dms/vault.ts';
 import type { ExtractedInvoice, InvoiceDecision, RegisterStatus, TriageReason, UncheckedField } from '../domain/invoice-triage.ts';
 import type { BankId, Currency, NormalizedTransaction, ParsedStatement } from '../domain/types.ts';
@@ -19,6 +20,16 @@ interface PgPool {
     end(): Promise<void>;
 }
 
+interface AuditRow {
+    entry_no: number;
+    recorded_at: string;
+    actor_type: string;
+    action: string;
+    entity_type: string;
+    details: string;
+    hash: string;
+}
+
 function buildCanonicalPath(doc: DmsDocument, asn: number): string {
     const compact = doc.date.replaceAll('-', '').slice(0, 8).padEnd(8, '0');
     const year = compact.slice(0, 4);
@@ -30,6 +41,7 @@ export class PostgresVaultRepository implements VaultRepository {
     private readonly connectionString: string;
     private pool: PgPool | null = null;
     private workspaceId: string | null = null;
+    private lastAudit: Promise<void> = Promise.resolve();
 
     constructor(connectionString: string) {
         this.connectionString = connectionString;
@@ -86,6 +98,20 @@ export class PostgresVaultRepository implements VaultRepository {
                 cancel_by DATE,
                 updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
                 PRIMARY KEY (workspace_id, id)
+            )`,
+        );
+
+        await this.pool.query(
+            `CREATE TABLE IF NOT EXISTS audit_entries (
+                workspace_id UUID NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+                entry_no INTEGER NOT NULL,
+                recorded_at TEXT NOT NULL,
+                actor_type TEXT NOT NULL,
+                action TEXT NOT NULL,
+                entity_type TEXT NOT NULL,
+                details TEXT NOT NULL,
+                hash TEXT NOT NULL,
+                PRIMARY KEY (workspace_id, entry_no)
             )`,
         );
 
@@ -728,20 +754,46 @@ export class PostgresVaultRepository implements VaultRepository {
         return (res.rowCount ?? 0) > 0;
     }
 
-    async recordAudit(entry: RepositoryAuditEntry): Promise<void> {
-        const pool = this.getPool();
-        const ws = this.wsId();
-        await pool.query(
-            'INSERT INTO audit_logs (workspace_id, actor_type, action, entity_type, metadata) VALUES ($1, $2, $3, $4, $5::jsonb)',
-            [ws, entry.actorType, entry.action, entry.entityType, JSON.stringify(entry.metadata ?? {})],
-        );
+    /** One at a time, because each entry needs the checksum of the one before. */
+    recordAudit(entry: RepositoryAuditEntry): Promise<void> {
+        const result = this.lastAudit.then(() => this.insertAudit(entry));
+        this.lastAudit = result.catch(() => {});
+        return result;
     }
 
-    async listAuditCount(): Promise<number> {
+    private async insertAudit(entry: RepositoryAuditEntry): Promise<void> {
         const pool = this.getPool();
         const ws = this.wsId();
-        const res = await pool.query<{ cnt: string }>('SELECT COUNT(*) AS cnt FROM audit_logs WHERE workspace_id = $1', [ws]);
-        return Number(res.rows[0].cnt);
+        for (let attempt = 1; ; attempt += 1) {
+            const last = await pool.query<{ entry_no: number; hash: string }>(
+                'SELECT entry_no, hash FROM audit_entries WHERE workspace_id = $1 ORDER BY entry_no DESC LIMIT 1',
+                [ws],
+            );
+            const row = last.rows[0];
+            const e = nextAuditEntry(row ? { entryNo: row.entry_no, hash: row.hash } : null, entry);
+            const res = await pool.query(
+                `INSERT INTO audit_entries (workspace_id, entry_no, recorded_at, actor_type, action, entity_type, details, hash)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+                 ON CONFLICT DO NOTHING`,
+                [ws, e.entryNo, e.recordedAt, e.actorType, e.action, e.entityType, e.details, e.hash],
+            );
+            if (res.rowCount === 1) return;
+            // Another process used this number first.
+            if (attempt === 5) throw new Error('Could not write the audit log');
+        }
+    }
+
+    async listAuditEntries(): Promise<AuditEntry[]> {
+        const { rows } = await this.getPool().query<AuditRow>('SELECT * FROM audit_entries WHERE workspace_id = $1 ORDER BY entry_no', [this.wsId()]);
+        return rows.map((r) => ({
+            entryNo: r.entry_no,
+            recordedAt: r.recorded_at,
+            actorType: r.actor_type as AuditEntry['actorType'],
+            action: r.action,
+            entityType: r.entity_type,
+            details: r.details,
+            hash: r.hash,
+        }));
     }
 
     async close(): Promise<void> {
