@@ -38,8 +38,9 @@ services:
     # Original documents. Without a volume they are lost when the container is replaced.
     volumes:
       - vault:/app/vault
+    # Closed to the network by default. The Raspberry Pi guide shows how to connect securely.
     ports:
-      - "3000:3000"
+      - "${APP_ADDRESS:-127.0.0.1}:3000:3000"
 
   cobol-ledger:
     profiles: ["tools"]

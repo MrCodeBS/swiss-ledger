@@ -4,7 +4,7 @@ You need a Raspberry Pi 4 or 5 with at least 2 GB of memory and the **64-bit** R
 
 CI starts this Docker setup on a 64-bit ARM server for every change. It has not been measured on a real Raspberry Pi yet, so expect the first build and text recognition to take a while.
 
-> **Keep it off the internet.** The app needs a password, but the connection is not encrypted. Do not forward port 3000 on your router. To reach it from outside, use a private VPN such as WireGuard or Tailscale.
+> **The app is closed to your network.** It only answers on the Pi itself. Your own devices connect through Tailscale, over HTTPS. Other people on the same Wi-Fi cannot open it. Do not forward any port on your router.
 
 ## Install with Docker
 
@@ -31,11 +31,47 @@ CI starts this Docker setup on a 64-bit ARM server for every change. It has not 
    docker compose -f docker-compose.yml -f docker-compose.raspi.yml up -d --build
    ```
 
-6. On another device in your network, open `http://<name-of-your-pi>.local:3000` and sign in.
+6. [Connect your devices](#connect-your-devices).
 
 It starts again by itself after a reboot.
 
+## Connect your devices
+
+[Tailscale](https://tailscale.com) builds an encrypted connection between your own devices, on any Wi-Fi or mobile network. The free plan is for private use only.
+
+1. Create an account. Turn on two-step login for the Google, Microsoft or other account you sign in with, because whoever controls it can add devices.
+2. In the [admin console](https://login.tailscale.com/admin/dns), turn on MagicDNS and HTTPS certificates. The name of your Pi then appears in a public list of certificates, so do not put your own name or company in it.
+3. Install Tailscale on the Pi and make the app available to your devices:
+
+   ```bash
+   curl -fsSL https://tailscale.com/install.sh | sh
+   sudo tailscale up
+   sudo tailscale serve --bg 3000
+   tailscale serve status
+   ```
+
+   The last command prints your address, for example `https://pi.example.ts.net`. This setting survives a reboot. Do not use `tailscale funnel`, which opens the app to the whole internet.
+
+4. Install Tailscale on your phone and computer, sign in with the same account and open that address.
+5. In the [list of machines](https://login.tailscale.com/admin/machines), remove devices you do not know and turn off key expiry for the Pi. Otherwise it disconnects after some months.
+
+With version 1.106 or newer on both devices, the key exchange is also protected against future quantum computers. After opening the app from another device, this should show `hybrid-pq` next to it:
+
+```bash
+tailscale status --verbose
+```
+
+To check that the app is closed, turn Tailscale off on your phone, join the same Wi-Fi and open `http://<address-of-your-pi>:3000`. It must not load.
+
+### What this does not protect
+
+- **The memory card.** The data on it is not encrypted, so keep the Pi somewhere safe.
+- **An unlocked phone or computer** that is signed in to the app. Use a screen lock.
+- **The rest of the Pi.** Set a strong password, or allow SSH only with a key, and install updates.
+
 ## Scan straight into the app
+
+> **Only on a network that is yours alone.** This opens a shared folder to the Wi-Fi, and an office printer may keep copies of your scans. On a shared network, skip this part and upload scans in the app.
 
 Your printer needs a "Scan to folder" option, also called "Scan to network" or "SMB". The app checks the `scans` folder every 5 seconds and imports new PDFs, JPEGs and PNGs. These steps share that folder in your home network. Run them in the project folder, as the user who created it.
 
@@ -86,6 +122,8 @@ The app keeps its own copy of every imported scan, so you can empty `scans/done`
 
 ## Update
 
+If your Pi was set up before the app was closed to the network, `http://<name-of-your-pi>.local:3000` stops working after the update. Connect through Tailscale instead. Without Docker, also copy `singhglobal.service` again and restart the service.
+
 ```bash
 git pull
 docker compose -f docker-compose.yml -f docker-compose.raspi.yml up -d --build
@@ -123,5 +161,7 @@ sudo cp /opt/singhglobal/deploy/raspi/singhglobal.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now singhglobal
 ```
+
+Then [connect your devices](#connect-your-devices).
 
 Back up the `data` and `vault` folders while the service is stopped.

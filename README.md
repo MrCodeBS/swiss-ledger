@@ -54,7 +54,7 @@ The TypeScript app runs directly on Node.js without a framework. Six small COBOL
 
 ## Run it with your own data
 
-> **Keep it off the internet.** On your own computer the app needs no password and answers only to that computer. From other devices it needs one. The connection is not encrypted, so use it only on a network you trust, or through a VPN such as WireGuard or Tailscale.
+> **Keep it off the internet.** On your own computer the app needs no password and answers only to that computer. From other devices it needs one. The app itself does not encrypt the connection, so do not open it to your Wi-Fi. The [Raspberry Pi guide](./docs/raspberry-pi.md#connect-your-devices) shows how to reach it over HTTPS through Tailscale.
 
 On your computer, with SQLite:
 
@@ -78,7 +78,7 @@ Then start it:
 docker compose up -d --build
 ```
 
-This starts with the sample data. For your own data on a 64-bit Raspberry Pi, follow the [Raspberry Pi guide](./docs/raspberry-pi.md).
+Open http://127.0.0.1:3000 on the same computer. Other devices cannot connect. This starts with the sample data. For your own data on a 64-bit Raspberry Pi, follow the [Raspberry Pi guide](./docs/raspberry-pi.md).
 
 ## Tests
 
@@ -105,7 +105,8 @@ CI also compiles and tests the COBOL programs, runs the storage tests against Po
 ## Next steps
 
 - List of open bills and a payment file (pain.001) for e-banking
-- Separate users and encrypted connections (HTTPS)
+- Second login step with a code from an authenticator app
+- Separate users
 - Live mailbox import
 - Review queue for uncertain matches
 
