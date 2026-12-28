@@ -20,7 +20,15 @@ services:
         max-file: "3"
 
   app:
-    mem_limit: 256m
+    # Text recognition runs inside this limit.
+    mem_limit: 640m
+    # Your own files instead of the sample data. Read once, on the first start.
+    environment:
+      BANK_IMPORTS_DIR: /app/bank-imports
+      DMS_INBOX_DIR: /app/inbox
+    volumes:
+      - ./bank-imports:/app/bank-imports:ro
+      - ./inbox:/app/inbox:ro
     logging:
       driver: "json-file"
       options:

@@ -14,7 +14,7 @@ You need Node.js 22.18 or newer. There is nothing to install or build.
 npm run demo
 ```
 
-Open http://127.0.0.1:3000. The demo uses invented data in a temporary folder and deletes it when you stop it with Ctrl+C.
+Open the address it prints, usually http://127.0.0.1:3000. The demo uses invented data in a temporary folder and deletes it when you stop it with Ctrl+C.
 
 ## What it does
 
@@ -67,7 +67,7 @@ With Docker, which adds PostgreSQL, the COBOL programs and text recognition:
 docker compose up -d --build
 ```
 
-The Docker setup starts with the sample data. There is also a [Raspberry Pi guide](./docs/raspberry-pi.md).
+This starts with the sample data. For your own data on a 64-bit Raspberry Pi, follow the [Raspberry Pi guide](./docs/raspberry-pi.md).
 
 ## Tests
 
@@ -75,7 +75,7 @@ The Docker setup starts with the sample data. There is also a [Raspberry Pi guid
 npm test
 ```
 
-CI also compiles and tests the COBOL programs, runs the storage tests against PostgreSQL, and builds the Docker image.
+CI also compiles and tests the COBOL programs, runs the storage tests against PostgreSQL, builds the Docker image, and starts the Raspberry Pi setup on an ARM64 machine to check that documents survive an update.
 
 ## Known limits
 

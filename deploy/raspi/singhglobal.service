@@ -11,11 +11,15 @@ WorkingDirectory=/opt/singhglobal
 Environment=NODE_ENV=production
 Environment=HOST=0.0.0.0
 Environment=PORT=3000
+# Your own files instead of the sample data. Read once, on the first start.
+Environment=BANK_IMPORTS_DIR=/opt/singhglobal/bank-imports
+Environment=DMS_INBOX_DIR=/opt/singhglobal/inbox
 Environment=COBOL_BIN_DIR=/opt/singhglobal/services/cobol-ledger/bin
 ExecStart=/usr/bin/node /opt/singhglobal/src/web/server.ts
 Restart=on-failure
 RestartSec=5
-MemoryMax=256M
+# Text recognition runs inside this limit.
+MemoryMax=640M
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict

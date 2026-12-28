@@ -9,7 +9,8 @@ import { createSinghGlobalServer } from '../web/server.ts';
 // reads or changes a real ledger in data/ or vault/.
 const root = process.cwd();
 const dir = mkdtempSync(join(tmpdir(), 'singhglobal-demo-'));
-const port = Number(process.env.PORT ?? 3000);
+let port = Number(process.env.PORT ?? 3000);
+const lastPort = port + 10;
 const repo = new SqliteVaultRepository(join(dir, 'demo.sqlite'));
 const server = createSinghGlobalServer({
     repo,
@@ -32,6 +33,13 @@ async function stop(): Promise<void> {
 process.on('SIGINT', () => void stop());
 process.on('SIGTERM', () => void stop());
 
-server.listen(port, '127.0.0.1', () => {
+server.on('error', (err: NodeJS.ErrnoException) => {
+    if (err.code !== 'EADDRINUSE' || port >= lastPort) throw err;
+    console.log(`Port ${port} is already in use, trying ${port + 1}.`);
+    port += 1;
+    server.listen(port, '127.0.0.1');
+});
+server.on('listening', () => {
     console.log(`Demo with sample data: http://127.0.0.1:${port} (Ctrl+C stops it and deletes the demo data)`);
 });
+server.listen(port, '127.0.0.1');
