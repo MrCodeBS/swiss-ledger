@@ -79,6 +79,8 @@ COPY "FILESTAT.cpy".
 01 WS-TOTAL                  PIC S9(13)V99 COMP-3 VALUE 0.
 01 WS-CALC-TOTAL             PIC S9(13)V99 COMP-3 VALUE 0.
 01 WS-QR-TOTAL               PIC S9(13)V99 COMP-3 VALUE 0.
+*> Larger invoices need approval by hand. Applies to every currency.
+01 WS-AMOUNT-LIMIT           PIC S9(13)V99 COMP-3 VALUE 5000.00.
 
 01 WS-TOTAL-INV              PIC 9(05) COMP VALUE 0.
 01 WS-PAY-COUNT              PIC 9(05) COMP VALUE 0.
@@ -315,6 +317,14 @@ EVALUATE-INVOICE.
         IF MATCH-FOUND
             SET INV-FAILED TO TRUE
             MOVE "DUPLICATE_INVOICE" TO WS-REASON
+        END-IF
+    END-IF
+
+*>  Last, so that a more serious reason is reported first.
+    IF NOT INV-FAILED
+        IF WS-TOTAL > WS-AMOUNT-LIMIT
+            SET INV-FAILED TO TRUE
+            MOVE "AMOUNT_OVER_LIMIT" TO WS-REASON
         END-IF
     END-IF
 

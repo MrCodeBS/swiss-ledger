@@ -193,3 +193,41 @@ test('triage engine enforces all 8 deterministic rules and flags checksum reread
         ],
     );
 });
+
+test('invoices above 5000 wait for approval unless there is a more serious problem', () => {
+    const invoice = (id: string, totalMinor: bigint, currency: 'CHF' | 'EUR' = 'CHF'): ExtractedInvoice => ({
+        ...SAMPLE_INVOICES[0],
+        id,
+        invoiceNumber: id,
+        currency,
+        subtotalMinor: totalMinor,
+        vatMinor: 0n,
+        totalMinor,
+        hasQr: false,
+        qrIban: null,
+        qrTotalMinor: null,
+        qrrReference: null,
+    });
+    const paid = [{ vendorUid: SAMPLE_INVOICES[0].vendorUid, invoiceNumber: 'PAID' }];
+    const report = triageInvoicesWithCobol(
+        [
+            invoice('BELOW', 499_999n),
+            invoice('EXACT', 500_000n),
+            invoice('ABOVE', 500_001n),
+            invoice('PAID', 900_000n),
+            invoice('EURO', 900_000n, 'EUR'),
+        ],
+        undefined,
+        paid,
+    );
+    assert.deepEqual(
+        report.decisions.map((d) => [d.invoiceId, d.decision, d.reason, d.rereadRequired]),
+        [
+            ['BELOW', 'PAY', 'OK', false],
+            ['EXACT', 'PAY', 'OK', false],
+            ['ABOVE', 'NOT_PAY', 'AMOUNT_OVER_LIMIT', false],
+            ['PAID', 'NOT_PAY', 'DUPLICATE_INVOICE', false],
+            ['EURO', 'NOT_PAY', 'AMOUNT_OVER_LIMIT', false],
+        ],
+    );
+});
