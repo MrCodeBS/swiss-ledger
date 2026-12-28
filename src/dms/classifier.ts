@@ -70,7 +70,7 @@ export function isValidIsoDate(value: string): boolean {
     return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
 }
 
-function detectDate(combined: string): string {
+export function findDate(combined: string): string | null {
     // Digit lookarounds rather than \b: "_" counts as a word character, so \b
     // would miss dates in names such as Rechnung_2026-03-31.pdf.
     for (const m of combined.matchAll(/(?<!\d)20\d{2}-\d{2}-\d{2}(?!\d)/g)) {
@@ -92,7 +92,11 @@ function detectDate(combined: string): string {
     const ym = /(?<!\d)(20\d{2})-(0[1-9]|1[0-2])(?!\d|-\d)/.exec(combined);
     if (ym) return `${ym[1]}-${ym[2]}-01`;
 
-    return new Date().toISOString().slice(0, 10);
+    return null;
+}
+
+function detectDate(combined: string): string {
+    return findDate(combined) ?? new Date().toISOString().slice(0, 10);
 }
 
 const CURRENCY = String.raw`(?<![A-Za-z])(?:CHF|EUR|USD|S?Fr\.|€)`;
@@ -136,8 +140,16 @@ function moneyIn(text: string): Array<Money & { index: number }> {
         .sort((a, b) => a.index - b.index);
 }
 
+/** The last amount on a line, preferring one written with its currency. */
+export function amountOnLine(line: string, fallbackCurrency: Currency): Money | undefined {
+    const tagged = moneyIn(line).at(-1);
+    if (tagged) return tagged;
+    const bare = Array.from(line.matchAll(BARE_AMOUNT)).at(-1);
+    return bare ? { currency: fallbackCurrency, amountMinor: amountToMinor(bare[1]) } : undefined;
+}
+
 /** Prefers the amount on a "total" line; otherwise takes the largest amount. */
-function detectAmount(text: string): Money {
+export function detectAmount(text: string): Money {
     const all = moneyIn(text);
     const mentioned = new RegExp(CURRENCY, 'i').exec(text);
     const fallbackCurrency = mentioned ? toCurrency(mentioned[0]) : 'CHF';
@@ -146,13 +158,8 @@ function detectAmount(text: string): Money {
         .split(/\r?\n/)
         .map((l) => l.trim())
         .filter(Boolean);
-    const amountOn = (line: string | undefined): Money | undefined => {
-        if (!line) return undefined;
-        const tagged = moneyIn(line).at(-1);
-        if (tagged) return tagged;
-        const bare = Array.from(line.matchAll(BARE_AMOUNT)).at(-1);
-        return bare ? { currency: fallbackCurrency, amountMinor: amountToMinor(bare[1]) } : undefined;
-    };
+    const amountOn = (line: string | undefined): Money | undefined =>
+        line ? amountOnLine(line, fallbackCurrency) : undefined;
 
     for (const label of [FINAL_TOTAL, ANY_TOTAL]) {
         for (let i = lines.length - 1; i >= 0; i -= 1) {
@@ -171,7 +178,7 @@ function detectAmount(text: string): Money {
     return best;
 }
 
-function detectIban(text: string): string | null {
+export function detectIban(text: string): string | null {
     for (const m of text.matchAll(/\b([A-Z]{2}\d{2}(?:\s?[A-Z0-9]{4}){2,7}(?:\s?[A-Z0-9]{1,3})?)\b/g)) {
         const candidate = normalizeIban(m[1]);
         if (validateIbanMod97(candidate)) {

@@ -303,7 +303,26 @@
             DUE_BEFORE_ISSUE: 'Invalid dates',
             BLACKLISTED: 'Blocked sender',
             DUPLICATE_INVOICE: 'Duplicate',
+            MISSING_DATA: 'IBAN or amount not found',
+            REGISTER_MISMATCH: 'Company name does not match',
         };
+
+        const UNCHECKED_LABELS = {
+            UID: 'company number',
+            INVOICE_NUMBER: 'invoice number',
+            VAT: 'VAT',
+            DATES: 'dates',
+            QR: 'QR code',
+        };
+
+        function registerNote(check) {
+            const name = check.registerName;
+            if (check.registerStatus === 'MATCH') return `Zefix: ${name}`;
+            if (check.registerStatus === 'NAME_DIFFERS') return `Zefix lists this number as ${name}`;
+            if (check.registerStatus === 'NOT_FOUND') return 'Company number is not in Zefix';
+            if (check.registerStatus === 'UNAVAILABLE') return 'Zefix could not be reached';
+            return '';
+        }
 
         let activeCategory = 'ALL';
         let activeSort = 'newest';
@@ -443,7 +462,11 @@
                     const line = data.duplicate
                         ? `${file.name} — already archived (${asn})`
                         : `${file.name} -> ${CATEGORY_LABELS[data.document.docType] || data.document.docType} · ${data.document.correspondent} · ${asn}`;
-                    resultsEl.appendChild(el('div', '', line));
+                    const check = data.invoiceCheck;
+                    const verdict = check
+                        ? ` · Invoice check: ${check.decision === 'PAY' ? 'approved' : `on hold (${REASON_LABELS[check.reason] || check.reason})`}`
+                        : '';
+                    resultsEl.appendChild(el('div', '', line + verdict));
                 } catch (err) {
                     resultsEl.appendChild(el('div', '', `${file.name} — ${err instanceof Error ? err.message : 'Error'}`));
                 }
@@ -673,7 +696,14 @@
                 const isOk = item.decision === 'PAY';
                 decTd.appendChild(el('span', isOk ? 'badge badge-pos' : 'badge badge-neg', isOk ? 'Approved' : 'Hold'));
                 tr.appendChild(decTd);
-                tr.appendChild(el('td', '', REASON_LABELS[item.reason] || item.reason, 'Note'));
+                const noteTd = el('td', '', undefined, 'Note');
+                const note = el('div', 'check-note', REASON_LABELS[item.reason] || item.reason);
+                const missing = item.unchecked.map((f) => UNCHECKED_LABELS[f] || f).join(', ');
+                for (const detail of [registerNote(item), missing && `Could not check: ${missing}`]) {
+                    if (detail) note.appendChild(el('small', '', detail));
+                }
+                noteTd.appendChild(note);
+                tr.appendChild(noteTd);
 
                 const actionTd = el('td', '', undefined, 'Action');
                 const toggleBtn = el('button', 'btn btn-sm', isOk ? 'Hold' : 'Approve');

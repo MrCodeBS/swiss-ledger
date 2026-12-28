@@ -2,7 +2,7 @@ import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { DmsDocStatus, DmsDocType, DmsDocument, DmsTransactionLink } from '../dms/vault.ts';
-import type { ExtractedInvoice, InvoiceDecision, TriageReason } from '../domain/invoice-triage.ts';
+import type { ExtractedInvoice, InvoiceDecision, RegisterStatus, TriageReason, UncheckedField } from '../domain/invoice-triage.ts';
 import type { BankId, Currency, NormalizedTransaction, ParsedStatement } from '../domain/types.ts';
 import type {
     DocumentInsertResult,
@@ -94,7 +94,10 @@ CREATE TABLE IF NOT EXISTS invoice_decisions (
     total_minor TEXT NOT NULL,
     decision TEXT NOT NULL,
     reason TEXT NOT NULL,
-    reread_required INTEGER NOT NULL DEFAULT 0
+    reread_required INTEGER NOT NULL DEFAULT 0,
+    unchecked TEXT NOT NULL DEFAULT '',
+    register_status TEXT,
+    register_name TEXT
 );
 
 CREATE TABLE IF NOT EXISTS audit_logs (
@@ -135,6 +138,12 @@ export class SqliteVaultRepository implements VaultRepository {
         const cols = this.db.prepare('PRAGMA table_info(documents)').all() as Array<{ name: string }>;
         if (!cols.some((c) => c.name === 'excerpt')) {
             this.db.exec('ALTER TABLE documents ADD COLUMN excerpt TEXT;');
+        }
+        const checkCols = this.db.prepare('PRAGMA table_info(invoice_decisions)').all() as Array<{ name: string }>;
+        if (!checkCols.some((c) => c.name === 'unchecked')) {
+            this.db.exec(`ALTER TABLE invoice_decisions ADD COLUMN unchecked TEXT NOT NULL DEFAULT '';
+                ALTER TABLE invoice_decisions ADD COLUMN register_status TEXT;
+                ALTER TABLE invoice_decisions ADD COLUMN register_name TEXT;`);
         }
     }
 
@@ -483,8 +492,9 @@ export class SqliteVaultRepository implements VaultRepository {
         const byId = new Map(invoices.map((i) => [i.id, i]));
         const stmt = db.prepare(
             `INSERT INTO invoice_decisions (
-                invoice_id, invoice_number, vendor_uid, iban, currency, total_minor, decision, reason, reread_required
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                invoice_id, invoice_number, vendor_uid, iban, currency, total_minor, decision, reason, reread_required,
+                unchecked, register_status, register_name
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT (invoice_id) DO NOTHING`,
         );
 
@@ -503,6 +513,9 @@ export class SqliteVaultRepository implements VaultRepository {
                 d.decision,
                 d.reason,
                 d.rereadRequired ? 1 : 0,
+                (d.unchecked ?? []).join(','),
+                d.registerStatus ?? null,
+                d.registerName ?? null,
             );
         }
     }
@@ -521,6 +534,9 @@ export class SqliteVaultRepository implements VaultRepository {
             decision: string;
             reason: string;
             reread_required: number;
+            unchecked: string;
+            register_status: string | null;
+            register_name: string | null;
         }>;
 
         return rows.map((r) => ({
@@ -532,6 +548,9 @@ export class SqliteVaultRepository implements VaultRepository {
             totalMinor: BigInt(r.total_minor),
             decision: r.decision as 'PAY' | 'NOT_PAY',
             reason: r.reason as TriageReason,
+            unchecked: r.unchecked.split(',').filter(Boolean) as UncheckedField[],
+            registerStatus: r.register_status as RegisterStatus | null,
+            registerName: r.register_name,
             rereadRequired: r.reread_required === 1,
         }));
     }

@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteVaultRepository } from '../db/sqlite-repository.ts';
+import { ZefixRegister } from '../connectors/zefix.ts';
 import { createSinghGlobalServer } from '../web/server.ts';
 
 // Runs the app on sample data in a temporary folder, so trying it out never
@@ -15,6 +16,7 @@ const server = createSinghGlobalServer({
     importsDir: join(root, 'fixtures', 'bank-imports'),
     inboxDir: join(root, 'fixtures', 'dms-inbox'),
     vaultDir: join(dir, 'vault'),
+    companyRegister: process.env.ZEFIX_CHECK === 'off' ? undefined : new ZefixRegister(),
 });
 
 let stopping = false;

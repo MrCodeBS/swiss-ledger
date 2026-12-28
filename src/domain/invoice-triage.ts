@@ -39,13 +39,24 @@ export type TriageReason =
     | 'QR_TEXT_MISMATCH'
     | 'DUE_BEFORE_ISSUE'
     | 'BLACKLISTED'
-    | 'DUPLICATE_INVOICE';
+    | 'DUPLICATE_INVOICE'
+    | 'MISSING_DATA'
+    | 'REGISTER_MISMATCH';
+
+/** Checks that could not run because the document does not show the value. */
+export type UncheckedField = 'UID' | 'INVOICE_NUMBER' | 'VAT' | 'DATES' | 'QR';
+
+/** Result of looking up the vendor's UID in the commercial register. */
+export type RegisterStatus = 'MATCH' | 'NAME_DIFFERS' | 'NOT_FOUND' | 'UNAVAILABLE';
 
 export interface InvoiceDecision {
     invoiceId: string;
     decision: 'PAY' | 'NOT_PAY';
     reason: TriageReason;
     rereadRequired: boolean;
+    unchecked?: readonly UncheckedField[];
+    registerStatus?: RegisterStatus | null;
+    registerName?: string | null;
 }
 
 export interface InvoiceTriageReport {

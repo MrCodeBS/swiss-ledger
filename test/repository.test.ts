@@ -71,6 +71,13 @@ async function runRepositoryContractSuite(repo: VaultRepository): Promise<void> 
     assert.equal(updated.decision, 'PAY');
     assert.equal(updated.reason, 'OK');
 
+    await repo.upsertInvoiceDecisions(
+        [{ ...SEED_TRIAGE_INVOICES[0], id: 'ASN-000099' }],
+        [{ invoiceId: 'ASN-000099', decision: 'NOT_PAY', reason: 'REGISTER_MISMATCH', rereadRequired: false, unchecked: ['VAT', 'QR'], registerStatus: 'NAME_DIFFERS', registerName: 'Zürich AG' }],
+    );
+    const stored = (await repo.listInvoiceDecisions()).find((c) => c.invoiceId === 'ASN-000099');
+    assert.deepEqual([stored?.unchecked, stored?.registerStatus, stored?.registerName], [['VAT', 'QR'], 'NAME_DIFFERS', 'Zürich AG']);
+
     await repo.recordAudit({
         actorType: 'worker',
         action: 'repository_test',

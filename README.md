@@ -21,7 +21,8 @@ Open http://127.0.0.1:3000. The demo uses invented data in a temporary folder an
 - **Imports bank statements** in the ISO 20022 `CAMT.053` format (versions 04 and 08) and checks that opening balance, entries and closing balance add up.
 - **Sorts documents.** Drop in a PDF, scan or Swiss QR-bill, and it detects the category, sender, date, amount and tags. You can correct any result.
 - **Matches documents to payments** by QR reference, or by amount and date.
-- **Checks invoice data** (engine and sample invoices only so far): IBAN, Swiss company number (UID), QR reference, VAT total, dates, duplicates and blocked senders.
+- **Checks every uploaded invoice**: IBAN, Swiss company number (UID), QR reference, VAT total, dates and duplicates. Problems put the invoice on hold until you approve it, and anything it could not read is listed instead of counted as checked.
+- **Looks up the company in Zefix**, the Swiss commercial register. If the number belongs to a company the invoice doesn't name, the invoice goes on hold.
 - **Exports a tax year** as a ZIP with transactions, balances, original files, SHA-256 checksums, and a list of payments that still have no receipt.
 
 ## How it works
@@ -31,6 +32,7 @@ flowchart LR
     Bank["CAMT.053 statements"] --> App["TypeScript app"]
     Docs["PDFs, scans, QR-bills"] --> App
     App <--> Cobol["GnuCOBOL programs"]
+    App -- "company number" --> Zefix["Zefix open data"]
     App --> DB["SQLite or PostgreSQL"]
     App --> Vault["Original files"]
     DB --> Export["Tax-year ZIP"]
@@ -44,6 +46,7 @@ The TypeScript app runs directly on Node.js without a framework. Six small COBOL
 - **No floating point for money.** Amounts are `bigint` in TypeScript, `BIGINT` in PostgreSQL and packed decimal (`COMP-3`) in COBOL.
 - **One source for classification rules.** The COBOL rule table is generated from TypeScript. CI checks that both return the same category and tags for every keyword.
 - **Safe to import twice.** Statements and documents are identified by SHA-256, and entries by bank reference, with a computed fallback for banks that leave it out.
+- **Only one thing leaves your computer.** The Zefix check sends the company number, and nothing else from the invoice, to the federal open data service at `lindas.admin.ch`. Set `ZEFIX_CHECK=off` to stop it. If the service is down, the other checks still run.
 - **Uploaded text is not trusted.** PDF decompression is capped, and text that a spreadsheet would run as a formula is neutralised in exports.
 
 ## Run it with your own data
@@ -76,7 +79,9 @@ CI also compiles and tests the COBOL programs, runs the storage tests against Po
 
 ## Known limits
 
-- Uploaded invoices do not go through the invoice checks yet.
+- QR codes are read from `.spc` files and embedded text, not yet from images or PDF pages.
+- Zefix lists registered companies only. A small business can be genuine without appearing there, so a missing entry is shown as a note and does not block the invoice.
+- A passed check means the data is consistent. It does not prove that an invoice is genuine.
 - Text recognition has not been tested on real scans yet.
 - Classification uses keywords, so unusual letters may land in the wrong category.
 - The dashboard total adds up balances without converting currencies. The tax export keeps them separate.
@@ -85,7 +90,7 @@ CI also compiles and tests the COBOL programs, runs the storage tests against Po
 
 ## Next steps
 
-- Run the invoice checks on uploaded invoices
+- Read QR codes from images and PDF pages
 - Login and separate users
 - Live mailbox import
 - Review queue for uncertain matches
