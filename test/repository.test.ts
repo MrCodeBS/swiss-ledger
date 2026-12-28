@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { checkAuditLog } from '../src/audit/audit-log.ts';
 import { rollupStatementWithCobol } from '../src/cobol/client.ts';
 import { triageInvoicesWithCobol } from '../src/cobol/invoice-format.ts';
 import { parseCamt053Xml } from '../src/connectors/camt053-parser.ts';
@@ -111,8 +112,11 @@ async function runRepositoryContractSuite(repo: VaultRepository): Promise<void> 
         entityType: 'workspace',
         metadata: { ok: true },
     });
-    const auditCount = await repo.listAuditCount();
-    assert.ok(auditCount >= 1);
+    await Promise.all([1, 2, 3].map((n) => repo.recordAudit({ actorType: 'user', action: 'repository_test', entityType: 'workspace', metadata: { n, name: 'Zürich' } })));
+    const audit = await repo.listAuditEntries();
+    assert.deepEqual(audit.map((e) => e.entryNo), [1, 2, 3, 4]);
+    assert.equal(audit[0].details, '{"ok":true}');
+    assert.deepEqual(checkAuditLog(audit), []);
 }
 
 test('SqliteVaultRepository persists statements, deduplicated documents, links, decisions, and audit logs', async () => {
