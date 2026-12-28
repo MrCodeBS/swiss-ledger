@@ -1,6 +1,8 @@
+import type { AuditEntry } from '../audit/audit-log.ts';
 import type { DmsDocType, DmsDocument, DmsTransactionLink } from '../dms/vault.ts';
 import type { ExtractedInvoice, InvoiceDecision, RegisterStatus, TriageReason, UncheckedField } from '../domain/invoice-triage.ts';
 import type { BankId, Currency, NormalizedTransaction, ParsedStatement } from '../domain/types.ts';
+import type { InsurancePolicy } from '../insurance/policy.ts';
 
 export type DocumentSort = 'newest' | 'sender' | 'category' | 'amount';
 
@@ -83,7 +85,12 @@ export interface VaultRepository {
     upsertInvoiceDecisions(invoices: readonly ExtractedInvoice[], decisions: readonly InvoiceDecision[]): Promise<void>;
     listInvoiceDecisions(): Promise<StoredInvoiceCheck[]>;
     updateInvoiceDecision(invoiceId: string, decision: 'PAY' | 'NOT_PAY', reason?: TriageReason): Promise<StoredInvoiceCheck | null>;
+    /** The next cancel-by date first; policies without one last. */
+    listPolicies(): Promise<InsurancePolicy[]>;
+    savePolicy(policy: InsurancePolicy): Promise<void>;
+    deletePolicy(id: string): Promise<boolean>;
     recordAudit(entry: RepositoryAuditEntry): Promise<void>;
-    listAuditCount(): Promise<number>;
+    /** Oldest first. */
+    listAuditEntries(): Promise<AuditEntry[]>;
     close(): Promise<void>;
 }

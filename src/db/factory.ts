@@ -6,6 +6,7 @@ import { ingestAllBankFolders } from '../connectors/camt053-folder.ts';
 import { type DmsDocument, matchDmsTransactionsWithCobol, scanInboxDocuments } from '../dms/vault.ts';
 import type { ExtractedInvoice } from '../domain/invoice-triage.ts';
 import type { ParsedStatement } from '../domain/types.ts';
+import type { InsurancePolicy } from '../insurance/policy.ts';
 import { PostgresVaultRepository } from './postgres-repository.ts';
 import type { VaultRepository } from './repository.ts';
 import { SqliteVaultRepository } from './sqlite-repository.ts';
@@ -61,6 +62,37 @@ export const SEED_TRIAGE_INVOICES: ExtractedInvoice[] = [
     },
 ];
 
+const SAMPLE_POLICIES: InsurancePolicy[] = [
+    {
+        id: '5f0c1b52-6c1e-4f0e-9a53-0d5c8a1f2b01',
+        docAsn: null,
+        kind: 'HEALTH',
+        insurer: 'Muster Krankenkasse AG',
+        policyNumber: '100.200.300',
+        coverage: 'Basic insurance, family doctor model\nAccidents not included',
+        currency: 'CHF',
+        deductibleMinor: 250000n,
+        premiumMinor: 31205n,
+        premiumPeriod: 'MONTH',
+        endDate: '2027-12-31',
+        cancelBy: '2027-11-30',
+    },
+    {
+        id: '5f0c1b52-6c1e-4f0e-9a53-0d5c8a1f2b02',
+        docAsn: null,
+        kind: 'HOUSEHOLD',
+        insurer: 'Beispiel Versicherung AG',
+        policyNumber: 'HR 445 900',
+        coverage: "Contents up to CHF 60'000: fire, water, theft\nPersonal liability up to CHF 5 million",
+        currency: 'CHF',
+        deductibleMinor: 20000n,
+        premiumMinor: 31240n,
+        premiumPeriod: 'YEAR',
+        endDate: '2028-06-30',
+        cancelBy: '2028-03-31',
+    },
+];
+
 export interface CreateRepositoryOptions {
     databaseUrl?: string;
     sqlitePath?: string;
@@ -80,7 +112,7 @@ export async function seedRepositoryFromFixtures(
     importsDir: string,
     inboxDir: string,
     vaultDir: string,
-    includeSampleInvoices = false,
+    includeSamples = false,
 ): Promise<DmsDocument[]> {
     if (!(await repo.isEmpty())) {
         return [];
@@ -110,9 +142,10 @@ export async function seedRepositoryFromFixtures(
     const match = matchDmsTransactionsWithCobol(inserted.documents, statements);
     await repo.saveLinks(match.links);
 
-    if (includeSampleInvoices) {
+    if (includeSamples) {
         const triage = triageInvoicesWithCobol(SEED_TRIAGE_INVOICES);
         await repo.upsertInvoiceDecisions(SEED_TRIAGE_INVOICES, triage.decisions);
+        for (const policy of SAMPLE_POLICIES) await repo.savePolicy(policy);
     }
 
     await repo.recordAudit({

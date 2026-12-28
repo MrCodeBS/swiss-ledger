@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { checkAuditLog } from '../src/audit/audit-log.ts';
 import { rollupStatementWithCobol } from '../src/cobol/client.ts';
 import { triageInvoicesWithCobol } from '../src/cobol/invoice-format.ts';
 import { parseCamt053Xml } from '../src/connectors/camt053-parser.ts';
 import { createVaultRepository, SEED_TRIAGE_INVOICES } from '../src/db/factory.ts';
 import type { VaultRepository } from '../src/db/repository.ts';
+import type { InsurancePolicy } from '../src/insurance/policy.ts';
 import { matchDmsTransactionsWithCobol, scanInboxDocuments } from '../src/dms/vault.ts';
 
 async function runRepositoryContractSuite(repo: VaultRepository): Promise<void> {
@@ -78,14 +80,43 @@ async function runRepositoryContractSuite(repo: VaultRepository): Promise<void> 
     const stored = (await repo.listInvoiceDecisions()).find((c) => c.invoiceId === 'ASN-000099');
     assert.deepEqual([stored?.unchecked, stored?.registerStatus, stored?.registerName], [['VAT', 'QR'], 'NAME_DIFFERS', 'Zürich AG']);
 
+    const policy: InsurancePolicy = {
+        id: '11111111-2222-4333-8444-555555555555',
+        docAsn: 1,
+        kind: 'HOUSEHOLD',
+        insurer: 'Zürich Muster AG',
+        policyNumber: 'HR 1',
+        coverage: 'Hausrat\nGlas',
+        currency: 'CHF',
+        deductibleMinor: 20000n,
+        premiumMinor: 31240n,
+        premiumPeriod: 'YEAR',
+        endDate: '2027-12-31',
+        cancelBy: '2027-09-30',
+    };
+    const empty: InsurancePolicy = {
+        id: '00000000-2222-4333-8444-555555555555', docAsn: null, kind: 'OTHER', insurer: 'A', policyNumber: null, coverage: null,
+        currency: 'EUR', deductibleMinor: null, premiumMinor: null, premiumPeriod: null, endDate: null, cancelBy: null,
+    };
+    await repo.savePolicy(empty);
+    await repo.savePolicy(policy);
+    await repo.savePolicy({ ...policy, deductibleMinor: 50000n });
+    assert.deepEqual(await repo.listPolicies(), [{ ...policy, deductibleMinor: 50000n }, empty]);
+    assert.equal(await repo.deletePolicy(policy.id), true);
+    assert.equal(await repo.deletePolicy(policy.id), false);
+    assert.deepEqual(await repo.listPolicies(), [empty]);
+
     await repo.recordAudit({
         actorType: 'worker',
         action: 'repository_test',
         entityType: 'workspace',
         metadata: { ok: true },
     });
-    const auditCount = await repo.listAuditCount();
-    assert.ok(auditCount >= 1);
+    await Promise.all([1, 2, 3].map((n) => repo.recordAudit({ actorType: 'user', action: 'repository_test', entityType: 'workspace', metadata: { n, name: 'Zürich' } })));
+    const audit = await repo.listAuditEntries();
+    assert.deepEqual(audit.map((e) => e.entryNo), [1, 2, 3, 4]);
+    assert.equal(audit[0].details, '{"ok":true}');
+    assert.deepEqual(checkAuditLog(audit), []);
 }
 
 test('SqliteVaultRepository persists statements, deduplicated documents, links, decisions, and audit logs', async () => {
