@@ -122,6 +122,34 @@ async function runRepositoryContractSuite(repo: VaultRepository): Promise<void> 
     assert.equal(await repo.deletePolicy(policy.id), false);
     assert.deepEqual(await repo.listPolicies(), [empty]);
 
+    // Trash: hidden, restored, then deleted for good without reusing the number.
+    await repo.savePolicy({ ...empty, docAsn: asn });
+    await repo.saveDocumentText(asn, 'Steueramt');
+    await repo.upsertInvoiceDecisions([{ ...SEED_TRIAGE_INVOICES[0], id: `ASN-${String(asn).padStart(6, '0')}` }], [{ invoiceId: `ASN-${String(asn).padStart(6, '0')}`, decision: 'PAY', reason: 'OK', rereadRequired: false }]);
+    const checks = (await repo.listInvoiceDecisions()).length;
+    const before = (await repo.searchDocuments('')).documents.length;
+    assert.equal(await repo.deleteTrashedDocument(asn), false, 'only from the trash');
+    assert.equal(await repo.trashDocument(asn), true);
+    assert.equal(await repo.trashDocument(asn), false);
+    assert.equal(await repo.getDocumentByAsn(asn), null);
+    assert.equal((await repo.searchDocuments('')).documents.length, before - 1);
+    assert.equal((await repo.listInvoiceDecisions()).length, checks - 1);
+    assert.equal((await repo.listCategoryCounts()).GOVERNMENT, undefined);
+    assert.deepEqual((await repo.listTrash()).map((d) => [d.asn, d.tags, /^\d{4}-.*Z$/.test(d.deletedAt)]), [[asn, ['2026', 'tax'], true]]);
+    const back = await repo.insertDocuments([letter]);
+    assert.deepEqual([back.restored, back.duplicatesSkipped, back.documents[0].asn], [[asn], 1, asn]);
+    assert.equal(await repo.restoreDocument(asn), null);
+    await repo.trashDocument(asn);
+    assert.equal((await repo.restoreDocument(asn))?.asn, asn);
+    await repo.trashDocument(asn);
+    assert.equal(await repo.deleteTrashedDocument(asn), true);
+    assert.deepEqual(await repo.listTrash(), []);
+    assert.equal(await repo.getDocumentText(asn), null);
+    assert.equal((await repo.listInvoiceDecisions()).length, checks - 1);
+    assert.deepEqual(await repo.listPolicies(), [empty]);
+    const next = await repo.insertDocuments([letter]);
+    assert.deepEqual([next.insertedCount, next.documents[0].asn, next.restored], [1, asn + 1, []]);
+
     await repo.recordAudit({
         actorType: 'worker',
         action: 'repository_test',
