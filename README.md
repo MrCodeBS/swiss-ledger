@@ -25,6 +25,7 @@ Open the address it prints, usually http://127.0.0.1:3000. The demo uses invente
 - **Matches documents to payments** by QR reference, or by amount and date.
 - **Checks every uploaded invoice**: IBAN, Swiss company number (UID), QR reference, VAT total, dates and duplicates. Problems put the invoice on hold until you approve it, and anything it could not read is listed instead of counted as checked.
 - **Looks up the company in Zefix**, the Swiss commercial register. If the number belongs to a company the invoice doesn't name, the invoice goes on hold.
+- **Lists your insurance policies**: what each one covers, the deductible, the premium, the yearly total and the last day to cancel. A policy document fills in the form, and you check it before saving.
 - **Exports a tax year** as a ZIP with transactions, balances, original files, SHA-256 checksums, and a list of payments that still have no receipt.
 
 ## How it works
@@ -100,6 +101,7 @@ CI also compiles and tests the COBOL programs, runs the storage tests against Po
 - Classification uses keywords, so unusual letters may land in the wrong category.
 - The dashboard total adds up balances without converting currencies. The tax export keeps them separate.
 - Bank alert emails can be read from `.eml` files, but there is no live mailbox connection.
+- Policy details are read by keyword and have not been tested on real policies. The cancel-by date is worked out from the end date and notice period, so check it against your contract. The app does not send reminders.
 - The tax export records your own data. It is not tax advice.
 
 ## Next steps

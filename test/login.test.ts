@@ -50,7 +50,7 @@ test('with a password, nothing but the login page is reachable before signing in
         const blocked: Array<[string, string]> = [
             ['GET', '/api/overview'], ['GET', '/api/dms/search'], ['GET', '/api/documents/1/file'], ['PATCH', '/api/documents/1'],
             ['GET', '/api/export/tax-year/2026'], ['POST', '/api/upload/document'], ['POST', '/api/upload/statement'],
-            ['POST', '/api/triage/INV-001'],
+            ['POST', '/api/triage/INV-001'], ['GET', '/api/insurance'], ['POST', '/api/insurance'],
         ];
         for (const [method, path] of blocked) {
             assert.equal((await fetch(base + path, { method })).status, 401, `${method} ${path}`);

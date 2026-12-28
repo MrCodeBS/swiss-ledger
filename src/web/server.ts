@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { basename, dirname, extname, join, resolve } from 'node:path';
@@ -17,6 +17,8 @@ import { formatMinor, formatSwissMinor, parseDecimalToMinor } from '../domain/mo
 import { buildTaxYearExport, listExportYears } from '../export/tax-year.ts';
 import { normalizeIban } from '../domain/swiss-validators.ts';
 import type { BankId, Currency } from '../domain/types.ts';
+import { type InsurancePolicy, parsePolicyForm, type PolicyForm, yearlyPremiums } from '../insurance/policy.ts';
+import { readPolicy } from '../insurance/policy-reader.ts';
 import { createAuth, isLoopbackHost } from './auth.ts';
 
 export interface SinghGlobalServerOptions {
@@ -281,6 +283,16 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
         const result = lastStore.then(() => storeNow(document));
         lastStore = result.catch(() => {});
         return result;
+    }
+
+    async function savePolicy(id: string, form: PolicyForm, action: 'add_policy' | 'update_policy') {
+        const policy = parsePolicyForm(id, form);
+        if (policy.docAsn !== null && !(await repo.getDocumentByAsn(policy.docAsn))) {
+            throw new Error('Document not found');
+        }
+        await repo.savePolicy(policy);
+        await repo.recordAudit({ actorType: 'user', action, entityType: 'insurance_policy', metadata: { id, kind: policy.kind } });
+        return { policy: serializePolicy(policy) };
     }
 
     let initPromise: Promise<void> | null = null;
@@ -574,6 +586,52 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
                 return;
             }
 
+            if (method === 'GET' && pathname === '/api/insurance') {
+                const policies = await repo.listPolicies();
+                sendJson(res, 200, {
+                    policies: policies.map(serializePolicy),
+                    yearly: yearlyPremiums(policies).map((t) => ({ currency: t.currency, amountSwiss: formatSwissMinor(t.amountMinor) })),
+                });
+                return;
+            }
+
+            if (method === 'POST' && pathname === '/api/insurance') {
+                sendJson(res, 201, await savePolicy(randomUUID(), await readJsonBody<PolicyForm>(req), 'add_policy'));
+                return;
+            }
+
+            // Values read from a document fill in the form. Only the user saves them.
+            const suggestionMatch = /^\/api\/insurance\/suggestion\/(\d{1,9})$/.exec(pathname);
+            if (method === 'GET' && suggestionMatch) {
+                const doc = await repo.getDocumentByAsn(Number(suggestionMatch[1]));
+                if (!doc || !existsSync(doc.sourceFile)) {
+                    sendJson(res, 404, { error: 'Document file not found' });
+                    return;
+                }
+                const text = await readDocumentText(readFileSync(doc.sourceFile), basename(doc.sourceFile));
+                sendJson(res, 200, {
+                    suggestion: serializePolicy({ ...readPolicy(text), id: '', docAsn: doc.asn, insurer: doc.correspondent }),
+                });
+                return;
+            }
+
+            const policyMatch = /^\/api\/insurance\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/.exec(pathname);
+            if (policyMatch && (method === 'PUT' || method === 'DELETE')) {
+                const id = policyMatch[1];
+                if (!(await repo.listPolicies()).some((p) => p.id === id)) {
+                    sendJson(res, 404, { error: 'Policy not found' });
+                    return;
+                }
+                if (method === 'PUT') {
+                    sendJson(res, 200, await savePolicy(id, await readJsonBody<PolicyForm>(req), 'update_policy'));
+                    return;
+                }
+                await repo.deletePolicy(id);
+                await repo.recordAudit({ actorType: 'user', action: 'delete_policy', entityType: 'insurance_policy', metadata: { id } });
+                sendJson(res, 200, { deleted: true });
+                return;
+            }
+
             const triageMatch = /^\/api\/triage\/([A-Za-z0-9_-]+)$/.exec(pathname);
             if (method === 'POST' && triageMatch) {
                 const invoiceId = triageMatch[1];
@@ -631,6 +689,17 @@ function serializeCheck(c: StoredInvoiceCheck) {
         unchecked: c.unchecked,
         registerStatus: c.registerStatus,
         registerName: c.registerName,
+    };
+}
+
+function serializePolicy(p: InsurancePolicy) {
+    const { deductibleMinor, premiumMinor, ...rest } = p;
+    return {
+        ...rest,
+        deductible: deductibleMinor === null ? null : formatMinor(deductibleMinor),
+        deductibleSwiss: deductibleMinor === null ? null : formatSwissMinor(deductibleMinor),
+        premium: premiumMinor === null ? null : formatMinor(premiumMinor),
+        premiumSwiss: premiumMinor === null ? null : formatSwissMinor(premiumMinor),
     };
 }
 
