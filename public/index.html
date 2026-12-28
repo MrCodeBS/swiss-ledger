@@ -720,7 +720,19 @@
             });
         }
 
-        const MAX_FILE_BYTES = 25 * 1024 * 1024;
+        const MAX_FILE_MB = 100;
+        const MAX_STATEMENT_MB = 25;
+
+        // Sent as it is, because converting a large file first can exhaust a phone's memory.
+        const sendDocument = (file, details = {}) => api('/api/upload/document', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/octet-stream',
+                'X-Document': encodeURIComponent(JSON.stringify({ filename: file.name, ...details })),
+            },
+            body: file,
+        });
+
         const DOCUMENT_FILE = /\.(pdf|png|jpe?g|spc|txt|eml|md)$/i;
         const STATEMENT_FILE = /\.xml$/i;
         const SYSTEM_FILE = /^(\..*|thumbs\.db|desktop\.ini)$/i;
@@ -734,13 +746,16 @@
         let uploading = false;
 
         async function sendFile(file) {
-            if (file.size > MAX_FILE_BYTES) throw new Error('larger than 25 MB');
             const isStatement = STATEMENT_FILE.test(file.name);
-            const res = await api(isStatement ? '/api/upload/statement' : '/api/upload/document', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ filename: file.name, contentBase64: await readFileBase64(file) }),
-            });
+            const limit = isStatement ? MAX_STATEMENT_MB : MAX_FILE_MB;
+            if (file.size > limit * 1024 * 1024) throw new Error(`larger than ${limit} MB`);
+            const res = isStatement
+                ? await api('/api/upload/statement', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ filename: file.name, contentBase64: await readFileBase64(file) }),
+                })
+                : await sendDocument(file);
             const data = await res.json();
             if (res.status === 401) queue = [];
             if (!res.ok) throw new Error(data.error || 'not saved');
@@ -876,9 +891,9 @@
 
             statusEl.textContent = 'Sorting and saving...';
             try {
-                const contentBase64 = await readFileBase64(file);
                 if (uploadMode === 'statement') {
                     const bankId = document.getElementById('upload-bank').value;
+                    const contentBase64 = await readFileBase64(file);
                     const res = await api('/api/upload/statement', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
@@ -888,20 +903,13 @@
                     if (!res.ok) throw new Error(data.error || 'Upload failed');
                     statusEl.textContent = data.duplicate ? 'Statement already imported.' : 'Statement imported.';
                 } else {
-                    const payload = {
-                        filename: file.name,
-                        contentBase64,
+                    const res = await sendDocument(file, {
                         docType: document.getElementById('doc-type').value,
                         date: document.getElementById('doc-date').value,
                         correspondent: document.getElementById('doc-correspondent').value,
                         amount: document.getElementById('doc-amount').value,
                         currency: document.getElementById('doc-currency').value,
                         tags: document.getElementById('doc-tags').value,
-                    };
-                    const res = await api('/api/upload/document', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify(payload),
                     });
                     const data = await res.json();
                     if (!res.ok) throw new Error(data.error || 'Upload failed');

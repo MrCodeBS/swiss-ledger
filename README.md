@@ -104,7 +104,7 @@ CI also compiles and tests the COBOL programs, runs the storage tests against Po
 ## Known limits
 
 - There is one password for everyone, without separate users or roles.
-- Files can have up to 25 MB.
+- Files can have up to 100 MB, and bank statements up to 25 MB.
 - Backups are not encrypted. A document that you delete forever stays in the backup folder. The history keeps its sender and date.
 - QR codes are read from PNG and JPEG photos and the first 10 pages of a PDF. If a document has several QR-bills, for example for instalments, only the first is used.
 - A stack of invoices scanned into one PDF is stored as one document. Set the scanner to save one file per document.

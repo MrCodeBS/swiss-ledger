@@ -76,13 +76,15 @@ function toSafeName(filename: string): string {
 const AUDIT_PAGE_SIZE = 200;
 const BACKUP_CHECK_MS = 10 * 60 * 1000;
 const BACKUP_RETRY_MS = 60 * 60 * 1000;
-const MAX_FILE_BYTES = 25 * 1024 * 1024;
-/** Files arrive as Base64, which is a third larger. */
-const MAX_BODY_BYTES = 35 * 1024 * 1024;
+const MB = 1024 * 1024;
+const MAX_FILE_MB = 100;
+/** Files inside JSON are Base64, which needs several times their size in memory. */
+const MAX_JSON_FILE_MB = 25;
+const MAX_JSON_BYTES = 35 * MB;
 
 class FileTooLarge extends Error {
-    constructor() {
-        super('This file is larger than 25 MB');
+    constructor(limitMb: number) {
+        super(`This file is larger than ${limitMb} MB`);
     }
 }
 
@@ -114,13 +116,13 @@ function readJsonBody<T>(req: IncomingMessage): Promise<T> {
         req.on('data', (chunk: Buffer) => {
             total += chunk.length;
             // Read to the end without keeping it, or the browser never sees the answer.
-            if (total <= MAX_BODY_BYTES) chunks.push(chunk);
+            if (total <= MAX_JSON_BYTES) chunks.push(chunk);
             else chunks.length = 0;
-            if (total > 4 * MAX_BODY_BYTES) req.destroy();
+            if (total > 4 * MAX_JSON_BYTES) req.destroy();
         });
         req.on('end', () => {
-            if (total > MAX_BODY_BYTES) {
-                reject(new FileTooLarge());
+            if (total > MAX_JSON_BYTES) {
+                reject(new FileTooLarge(MAX_JSON_FILE_MB));
                 return;
             }
             try {
@@ -132,6 +134,53 @@ function readJsonBody<T>(req: IncomingMessage): Promise<T> {
         });
         req.on('error', reject);
     });
+}
+
+/** Reads a file that was sent as it is, straight into one buffer. */
+function readFileBody(req: IncomingMessage): Promise<Buffer> {
+    return new Promise((resolve, reject) => {
+        const max = MAX_FILE_MB * MB;
+        const size = Number(req.headers['content-length']);
+        if (!Number.isInteger(size)) {
+            reject(new Error('The size of the file is missing'));
+            return;
+        }
+        const file = Buffer.allocUnsafe(size <= max ? size : 0);
+        let total = 0;
+        req.on('data', (chunk: Buffer) => {
+            // Read to the end without keeping it, or the browser never sees the answer.
+            if (size <= max) chunk.copy(file, total);
+            total += chunk.length;
+            if (total > 4 * max) req.destroy();
+        });
+        req.on('end', () => {
+            if (size > max) reject(new FileTooLarge(MAX_FILE_MB));
+            else if (total !== size) reject(new Error('The file did not arrive completely'));
+            else resolve(file);
+        });
+        req.on('error', reject);
+    });
+}
+
+type UploadDetails = DocumentFields & { filename?: string };
+
+/** The page sends the file itself and its details in a header; scripts can send both as JSON. */
+async function readUpload(req: IncomingMessage): Promise<{ fields: UploadDetails; rawBytes: Buffer | null }> {
+    if (req.headers['content-type'] === 'application/octet-stream') {
+        const rawBytes = await readFileBody(req);
+        let fields: unknown;
+        try {
+            fields = JSON.parse(decodeURIComponent(String(req.headers['x-document'])));
+        } catch {
+            fields = null;
+        }
+        if (typeof fields !== 'object' || fields === null) throw new Error('Invalid document details');
+        return { fields, rawBytes };
+    }
+    const { contentBase64, ...fields } = await readJsonBody<UploadDetails & { contentBase64?: string }>(req);
+    const rawBytes = contentBase64 ? Buffer.from(contentBase64, 'base64') : null;
+    if (rawBytes && rawBytes.length > MAX_JSON_FILE_MB * MB) throw new FileTooLarge(MAX_JSON_FILE_MB);
+    return { fields, rawBytes };
 }
 
 function contentTypeForFile(filename: string): string {
@@ -817,14 +866,11 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
             }
 
             if (method === 'POST' && pathname === '/api/upload/document') {
-                const body = await readJsonBody<DocumentFields & { filename?: string; contentBase64?: string }>(req);
-
-                const rawBytes = body.contentBase64 ? Buffer.from(body.contentBase64, 'base64') : null;
+                const { fields: body, rawBytes } = await readUpload(req);
                 if (!rawBytes || rawBytes.length === 0) {
                     sendJson(res, 400, { error: 'Missing document file content' });
                     return;
                 }
-                if (rawBytes.length > MAX_FILE_BYTES) throw new FileTooLarge();
 
                 const safeName = toSafeName(body.filename ?? 'upload.pdf');
                 if (body.date?.trim() && !isValidIsoDate(body.date.trim())) {

@@ -23,7 +23,7 @@ services:
 
   app:
     # Text recognition runs inside this limit.
-    mem_limit: 640m
+    mem_limit: 1g
     # Your own files instead of the sample data. Read once, on the first start.
     environment:
       BANK_IMPORTS_DIR: /app/bank-imports
