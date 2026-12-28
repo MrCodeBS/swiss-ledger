@@ -64,7 +64,14 @@ export interface StoredInvoiceCheck {
 export interface DocumentInsertResult {
     insertedCount: number;
     duplicatesSkipped: number;
+    /** Always contains every document, including those already stored. */
     documents: DmsDocument[];
+    /** Numbers of documents that were in the trash and are back. */
+    restored: number[];
+}
+
+export interface TrashedDocument extends DmsDocument {
+    deletedAt: string;
 }
 
 export interface StatementUpsertResult {
@@ -89,6 +96,13 @@ export interface VaultRepository {
     searchDocuments(query: string, options?: DocumentSearchOptions): Promise<DocumentSearchResult>;
     getDocumentByAsn(asn: number): Promise<DmsDocument | null>;
     updateDocumentMetadata(asn: number, patch: DocumentMetadataPatch): Promise<DmsDocument | null>;
+    /** Hides the document from everything except listTrash. */
+    trashDocument(asn: number): Promise<boolean>;
+    restoreDocument(asn: number): Promise<DmsDocument | null>;
+    /** Most recently deleted first. */
+    listTrash(): Promise<TrashedDocument[]>;
+    /** Forgets a document in the trash for good. Its number is not used again. */
+    deleteTrashedDocument(asn: number): Promise<boolean>;
     saveDocumentText(asn: number, text: string): Promise<void>;
     /** Null when the document has not been read yet. */
     getDocumentText(asn: number): Promise<string | null>;
@@ -107,5 +121,8 @@ export interface VaultRepository {
     recordAudit(entry: RepositoryAuditEntry): Promise<void>;
     /** Oldest first. */
     listAuditEntries(): Promise<AuditEntry[]>;
+    readonly backupExtension: 'sqlite' | 'dump';
+    /** Writes a complete, checked copy of the database to a new file, also while the app is in use. */
+    backupTo(path: string): Promise<void>;
     close(): Promise<void>;
 }

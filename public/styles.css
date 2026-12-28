@@ -725,6 +725,77 @@ dialog::backdrop {
     display: none;
 }
 
+.sort-results {
+    max-height: 220px;
+    overflow-y: auto;
+    overflow-wrap: anywhere;
+}
+
+.upload-problem,
+.backup-problem {
+    color: var(--neg);
+}
+
+.dropzone-buttons {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.touch-only {
+    display: none;
+}
+
+@media (pointer: coarse) {
+    .touch-only {
+        display: inline-flex;
+    }
+}
+
+/* Phones cannot choose a folder. */
+@media (max-width: 700px) {
+    .wide-only {
+        display: none;
+    }
+}
+
+.upload-progress:not(.hidden),
+.care-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 12px;
+    font-size: 0.8rem;
+}
+
+.upload-progress progress {
+    flex: 1 1 160px;
+    accent-color: var(--accent);
+}
+
+.care-row {
+    color: var(--ink-2);
+}
+
+.care-row #backup-status {
+    flex: 1 1 220px;
+}
+
+.trash-item {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 0;
+    border-bottom: 1px solid var(--line);
+}
+
+.trash-item > div {
+    flex: 1 1 220px;
+    overflow-wrap: anywhere;
+}
+
 .filter-toolbar {
     display: flex;
     flex-wrap: wrap;

@@ -1,16 +1,19 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
-import { basename, dirname, extname, join, resolve } from 'node:path';
+import { basename, dirname, extname, join, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { type AuditEntry, checkpointOf, parseCheckpoint } from '../audit/audit-log.ts';
+import { isBackupDue, isSameDisk, readLastBackup, runBackup } from '../backup/backup.ts';
 import { checkAuditLogWithCobol } from '../cobol/audit-check.ts';
 import { rollupStatementWithCobol } from '../cobol/client.ts';
 import { yearlyPremiumsWithCobol } from '../cobol/insurance.ts';
-import { parseCamt053Xml } from '../connectors/camt053-parser.ts';
+import { checkRetentionWithCobol } from '../cobol/retention.ts';
+import { parseCamt053Xml, readStatementIban } from '../connectors/camt053-parser.ts';
 import { type CompanyRegister, ZefixRegister } from '../connectors/zefix.ts';
 import { createVaultRepository, rematchAllStoredDocuments, seedRepositoryFromFixtures } from '../db/factory.ts';
 import type { DocumentSort, StoredInvoiceCheck, VaultRepository } from '../db/repository.ts';
+import { writeSortedArchiveCopy } from '../dms/archive-copy.ts';
 import { buildSortedArchivePath, classifyAndExtractDocument, isValidIsoDate } from '../dms/classifier.ts';
 import { readDocumentText } from '../dms/qr-image-reader.ts';
 import { checkInvoiceDocument } from '../dms/invoice-check.ts';
@@ -18,6 +21,8 @@ import { createScanFolder, UnreadableScan } from '../dms/scan-folder.ts';
 import { DMS_DOC_TYPES, type DmsDocType, type DmsDocument } from '../dms/vault.ts';
 import { formatMinor, formatSwissMinor, parseDecimalToMinor } from '../domain/money.ts';
 import { buildTaxYearExport, listExportYears } from '../export/tax-year.ts';
+import { localDate } from '../domain/local-date.ts';
+import { bankFromIban } from '../domain/swiss-banks.ts';
 import { normalizeIban } from '../domain/swiss-validators.ts';
 import type { BankId, Currency } from '../domain/types.ts';
 import { type InsurancePolicy, parsePolicyForm, type PolicyForm } from '../insurance/policy.ts';
@@ -39,6 +44,8 @@ export interface SinghGlobalServerOptions {
     password?: string;
     /** New PDFs and images in this folder are imported by themselves. */
     scanDir?: string;
+    /** A copy of everything is saved here every night. */
+    backupDir?: string;
 }
 
 /** Values typed in by the user, which win over what was read from the file. */
@@ -66,7 +73,17 @@ function toSafeName(filename: string): string {
 }
 
 const AUDIT_PAGE_SIZE = 200;
-const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
+const BACKUP_CHECK_MS = 10 * 60 * 1000;
+const BACKUP_RETRY_MS = 60 * 60 * 1000;
+const MAX_FILE_BYTES = 25 * 1024 * 1024;
+/** Files arrive as Base64, which is a third larger. */
+const MAX_BODY_BYTES = 35 * 1024 * 1024;
+
+class FileTooLarge extends Error {
+    constructor() {
+        super('This file is larger than 25 MB');
+    }
+}
 
 function sendJson(res: ServerResponse, status: number, payload: unknown): void {
     const body = JSON.stringify(payload);
@@ -95,14 +112,16 @@ function readJsonBody<T>(req: IncomingMessage): Promise<T> {
         let total = 0;
         req.on('data', (chunk: Buffer) => {
             total += chunk.length;
-            if (total > MAX_UPLOAD_BYTES) {
-                reject(new Error('Upload exceeds 10 MB limit'));
-                req.destroy();
-                return;
-            }
-            chunks.push(chunk);
+            // Read to the end without keeping it, or the browser never sees the answer.
+            if (total <= MAX_BODY_BYTES) chunks.push(chunk);
+            else chunks.length = 0;
+            if (total > 4 * MAX_BODY_BYTES) req.destroy();
         });
         req.on('end', () => {
+            if (total > MAX_BODY_BYTES) {
+                reject(new FileTooLarge());
+                return;
+            }
             try {
                 const raw = Buffer.concat(chunks).toString('utf8');
                 resolve(JSON.parse(raw) as T);
@@ -154,11 +173,9 @@ function normalizeCurrency(raw: string | undefined): Currency {
     throw new Error(`Unsupported currency: ${raw}`);
 }
 
-function writeSortedArchiveCopy(vaultDir: string, storagePath: string, originalPath: string): void {
-    if (!storagePath || !existsSync(originalPath)) return;
-    const destPath = join(vaultDir, 'archive', storagePath);
-    mkdirSync(dirname(destPath), { recursive: true });
-    copyFileSync(originalPath, destPath);
+/** Deletes a file, but never one outside the archive, such as a read-only import folder. */
+function removeInside(dir: string, file: string): void {
+    if (resolve(file).startsWith(resolve(dir) + sep)) rmSync(file, { force: true });
 }
 
 export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}): Server {
@@ -236,6 +253,7 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
 
         const resInsert = await repo.insertDocuments([draftDoc]);
         const duplicate = resInsert.duplicatesSkipped > 0;
+        const restored = resInsert.restored.length > 0;
         let saved = resInsert.documents[0];
 
         if (!duplicate) {
@@ -272,6 +290,7 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
                 asn: saved.asn,
                 sha256,
                 duplicate,
+                ...(restored ? { restored } : {}),
                 category: saved.docType,
                 correspondent: saved.correspondent,
                 archivePath: saved.storagePath,
@@ -279,15 +298,43 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
                 invoiceReason: check?.reason ?? null,
             },
         });
-        return { saved, duplicate, check };
+        return { saved, duplicate, restored, check };
     }
 
-    // One at a time, so a scan and an upload never get the same number.
-    let lastStore: Promise<unknown> = Promise.resolve();
-    function storeDocument(document: NewDocument): ReturnType<typeof storeNow> {
-        const result = lastStore.then(() => storeNow(document));
-        lastStore = result.catch(() => {});
+    // One at a time, so a scan and an upload never get the same number, and
+    // nothing is deleted while the same file is being uploaded again.
+    let lastChange: Promise<unknown> = Promise.resolve();
+    function inOrder<T>(change: () => Promise<T>): Promise<T> {
+        const result = lastChange.then(change);
+        lastChange = result.catch(() => {});
         return result;
+    }
+    const storeDocument = (document: NewDocument) => inOrder(() => storeNow(document));
+
+    async function listTrash() {
+        const trash = await repo.listTrash();
+        const { keepUntil } = checkRetentionWithCobol(trash, localDate());
+        return trash.map((doc) => ({ doc, keepUntil: keepUntil.get(doc.asn) ?? null }));
+    }
+
+    async function deleteForever(asn: number, early: boolean) {
+        const item = (await listTrash()).find(({ doc }) => doc.asn === asn);
+        if (!item) return { status: 404, body: { error: 'This document is not in the trash' } };
+        const { doc, keepUntil } = item;
+        if (keepUntil && !early) {
+            return { status: 409, body: { error: `This document should be kept until ${keepUntil}`, keepUntil } };
+        }
+        // Files first: if this fails, the document stays in the trash and can be deleted again.
+        removeInside(join(vaultDir, 'originals'), doc.sourceFile);
+        if (doc.storagePath) removeInside(join(vaultDir, 'archive'), join(vaultDir, 'archive', doc.storagePath));
+        await repo.deleteTrashedDocument(asn);
+        await repo.recordAudit({
+            actorType: 'user',
+            action: 'delete_document',
+            entityType: 'document',
+            metadata: { asn, correspondent: doc.correspondent, date: doc.date, sha256: doc.sha256, keepUntil, early: keepUntil !== null },
+        });
+        return { status: 200, body: { deleted: true } };
     }
 
     let closing = false;
@@ -358,6 +405,44 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
                   }),
           })
         : null;
+
+    const { backupDir } = options;
+    let backupError: string | null = null;
+    let backupRetryAt = 0;
+    let runningBackup: Promise<void> | null = null;
+
+    async function backUpNow(dir: string): Promise<void> {
+        await ensureReady();
+        try {
+            // In order, so no document is deleted between the database and the files.
+            const { newFiles } = await inOrder(() => runBackup({ repo, vaultDir, backupDir: dir }));
+            backupError = null;
+            await repo.recordAudit({ actorType: 'worker', action: 'backup_finished', entityType: 'workspace', metadata: { newFiles } });
+        } catch (err) {
+            const reason = err instanceof Error ? err.message : String(err);
+            backupRetryAt = Date.now() + BACKUP_RETRY_MS;
+            console.error('Backup failed:', reason);
+            // It is tried again every hour. The history needs each problem only once.
+            if (reason !== backupError) {
+                backupError = reason;
+                await repo.recordAudit({ actorType: 'worker', action: 'backup_failed', entityType: 'workspace', metadata: { reason } });
+            }
+            throw err;
+        }
+    }
+
+    function startBackup(dir: string): Promise<void> {
+        runningBackup ??= backUpNow(dir).finally(() => {
+            runningBackup = null;
+        });
+        return runningBackup;
+    }
+
+    function backupIfDue(): void {
+        if (!backupDir || Date.now() < backupRetryAt || !isBackupDue(readLastBackup(backupDir)?.finishedAt ?? null, new Date())) return;
+        // The failure is already logged and shown in the app.
+        startBackup(backupDir).catch(() => {});
+    }
 
     const auth = createAuth({
         password: options.password,
@@ -430,6 +515,10 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
                     brand: 'SINGH GLOBAL',
                     signedIn: options.password !== undefined,
                     failedScans: scanFolder?.countFailed() ?? 0,
+                    trashCount: (await repo.listTrash()).length,
+                    backup: backupDir
+                        ? { lastAt: readLastBackup(backupDir)?.finishedAt ?? null, error: backupError, sameDisk: isSameDisk(vaultDir, backupDir) }
+                        : null,
                     totalLiquiditySwiss: formatSwissMinor(totalLiquidityMinor),
                     exportYears: await listExportYears(repo),
                     categoryCounts,
@@ -501,12 +590,61 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
 
             const textMatch = /^\/api\/documents\/(\d+)\/text$/.exec(pathname);
             if (method === 'GET' && textMatch) {
-                const text = await repo.getDocumentText(Number(textMatch[1]));
+                const asn = Number(textMatch[1]);
+                const text = (await repo.getDocumentByAsn(asn)) ? await repo.getDocumentText(asn) : null;
                 sendJson(res, text === null ? 404 : 200, text === null ? { error: 'This document has not been read yet' } : { text });
                 return;
             }
 
+            if (method === 'POST' && pathname === '/api/backup' && backupDir) {
+                try {
+                    await startBackup(backupDir);
+                    sendJson(res, 200, { lastAt: readLastBackup(backupDir)?.finishedAt ?? null });
+                } catch (err) {
+                    sendJson(res, 500, { error: err instanceof Error ? err.message : 'Backup failed' });
+                }
+                return;
+            }
+
+            if (method === 'GET' && pathname === '/api/trash') {
+                sendJson(res, 200, {
+                    documents: (await listTrash()).map(({ doc, keepUntil }) => ({ ...serializeDocument(doc), deletedAt: doc.deletedAt, keepUntil })),
+                });
+                return;
+            }
+
+            const trashMatch = /^\/api\/trash\/(\d{1,9})(\/restore)?$/.exec(pathname);
+            if (trashMatch && method === 'POST' && trashMatch[2]) {
+                const asn = Number(trashMatch[1]);
+                const restored = await inOrder(async () => {
+                    const doc = await repo.restoreDocument(asn);
+                    if (!doc) return null;
+                    await rematchAllStoredDocuments(repo);
+                    await repo.recordAudit({ actorType: 'user', action: 'restore_document', entityType: 'document', metadata: { asn, correspondent: doc.correspondent } });
+                    return doc;
+                });
+                sendJson(res, restored ? 200 : 404, restored ? { document: serializeDocument(restored) } : { error: 'This document is not in the trash' });
+                return;
+            }
+            if (trashMatch && method === 'DELETE' && !trashMatch[2]) {
+                const early = url.searchParams.get('early') === 'yes';
+                const { status, body } = await inOrder(() => deleteForever(Number(trashMatch[1]), early));
+                sendJson(res, status, body);
+                return;
+            }
+
             const patchDocMatch = /^\/api\/documents\/(\d+)$/.exec(pathname);
+            if (method === 'DELETE' && patchDocMatch) {
+                const asn = Number(patchDocMatch[1]);
+                const trashed = await inOrder(async () => {
+                    const doc = await repo.getDocumentByAsn(asn);
+                    if (!doc || !(await repo.trashDocument(asn))) return false;
+                    await repo.recordAudit({ actorType: 'user', action: 'trash_document', entityType: 'document', metadata: { asn, correspondent: doc.correspondent } });
+                    return true;
+                });
+                sendJson(res, trashed ? 200 : 404, trashed ? { trashed } : { error: 'Document not found' });
+                return;
+            }
             if (method === 'PATCH' && patchDocMatch) {
                 const asn = Number(patchDocMatch[1]);
                 const existing = await repo.getDocumentByAsn(asn);
@@ -597,13 +735,17 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
 
             if (method === 'POST' && pathname === '/api/upload/statement') {
                 const body = await readJsonBody<{ bankId?: string; filename?: string; contentBase64?: string; xml?: string }>(req);
-                const bankId = normalizeBankId(body.bankId ?? '');
-                const safeName = basename(body.filename ?? `${bankId}-statement.xml`).replace(/[^A-Za-z0-9._-]/g, '_');
                 const xml = body.xml ?? (body.contentBase64 ? Buffer.from(body.contentBase64, 'base64').toString('utf8') : '');
                 if (!xml.trim()) {
                     sendJson(res, 400, { error: 'Missing XML statement content' });
                     return;
                 }
+                const bankId = body.bankId ? normalizeBankId(body.bankId) : bankFromIban(readStatementIban(xml));
+                if (!bankId) {
+                    sendJson(res, 400, { error: 'Bank not recognised. Use the Upload button and choose the bank.' });
+                    return;
+                }
+                const safeName = toSafeName(body.filename ?? `${bankId}-statement.xml`);
 
                 const originalsDir = join(vaultDir, 'originals');
                 mkdirSync(originalsDir, { recursive: true });
@@ -640,6 +782,7 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
                     sendJson(res, 400, { error: 'Missing document file content' });
                     return;
                 }
+                if (rawBytes.length > MAX_FILE_BYTES) throw new FileTooLarge();
 
                 const safeName = toSafeName(body.filename ?? 'upload.pdf');
                 if (body.date?.trim() && !isValidIsoDate(body.date.trim())) {
@@ -647,7 +790,7 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
                     return;
                 }
                 const text = await readDocumentText(rawBytes, safeName);
-                const { saved, duplicate, check } = await storeDocument({
+                const { saved, duplicate, restored, check } = await storeDocument({
                     rawBytes,
                     filename: safeName,
                     text,
@@ -657,6 +800,7 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
 
                 sendJson(res, duplicate ? 200 : 201, {
                     duplicate,
+                    restored,
                     document: serializeDocument(saved),
                     invoiceCheck: check ? serializeCheck(check) : null,
                     autoSorted: {
@@ -727,7 +871,7 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
                 }
 
                 const before = (await repo.listInvoiceDecisions()).find((c) => c.invoiceId === invoiceId);
-                const updated = await repo.updateInvoiceDecision(invoiceId, body.decision);
+                const updated = before ? await repo.updateInvoiceDecision(invoiceId, body.decision) : null;
                 if (!updated) {
                     sendJson(res, 404, { error: 'Invoice not found' });
                     return;
@@ -749,13 +893,21 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
             sendJson(res, 404, { error: 'Not found' });
         } catch (err) {
             const message = err instanceof Error ? err.message : 'Internal server error';
-            sendJson(res, 400, { error: message });
+            sendJson(res, err instanceof FileTooLarge ? 413 : 400, { error: message });
         }
     });
 
     if (scanFolder) {
         server.on('listening', () => scanFolder.start());
         server.on('close', () => scanFolder.stop());
+    }
+    if (backupDir) {
+        let timer: NodeJS.Timeout | undefined;
+        server.on('listening', () => {
+            backupIfDue();
+            timer = setInterval(backupIfDue, BACKUP_CHECK_MS);
+        });
+        server.on('close', () => clearInterval(timer));
     }
     server.on('close', () => {
         closing = true;
@@ -831,6 +983,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const server = createSinghGlobalServer({
         password,
         scanDir: process.env.SCAN_DIR || undefined,
+        backupDir: process.env.BACKUP_DIR || undefined,
         companyRegister: process.env.ZEFIX_CHECK === 'off' ? undefined : new ZefixRegister(),
     });
     server.listen(port, host, () => {

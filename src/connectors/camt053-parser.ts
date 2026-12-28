@@ -196,6 +196,12 @@ function buildFallbackRef(
     return `SYNTH-${hash}`;
 }
 
+/** The account a statement belongs to, or an empty string. */
+export function readStatementIban(xmlContent: string): string {
+    const stmt = findFirstInner(stripXmlNoise(xmlContent), 'Stmt') ?? '';
+    return findFirstInner(findFirstInner(stmt, 'Acct') ?? '', 'IBAN')?.trim() ?? '';
+}
+
 export function parseCamt053Xml(xmlContent: string, bankId: BankId, sourceFile: string): ParsedStatement {
     const fileSha256 = createHash('sha256').update(xmlContent).digest('hex');
     const clean = stripXmlNoise(xmlContent);
