@@ -4,8 +4,8 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { lastDayOfNotice, readPolicy } from '../src/insurance/policy-reader.ts';
-import { type InsurancePolicy, parsePolicyForm, yearlyPremiums } from '../src/insurance/policy.ts';
+import { readPolicy } from '../src/insurance/policy-reader.ts';
+import { type InsurancePolicy, lastDayOfNotice, parsePolicyForm, yearlyPremiums } from '../src/insurance/policy.ts';
 import { createSinghGlobalServer } from '../src/web/server.ts';
 
 const HOUSEHOLD = `Muster Versicherung AG
