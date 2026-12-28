@@ -25,7 +25,7 @@ Open the address it prints, usually http://127.0.0.1:3000. The demo uses invente
 - **Reads Swiss QR-bills** from photos and PDFs, so the IBAN, amount and reference come from the QR code. A printed total that differs puts the invoice on hold.
 - **Imports scans by itself.** Let your scanner save to a folder, and new PDFs, JPEGs and PNGs are filed within seconds.
 - **Matches documents to payments** by QR reference, or by amount and date.
-- **Checks every uploaded invoice**: IBAN, Swiss company number (UID), QR reference, VAT total, dates and duplicates. Problems put the invoice on hold until you approve it, and anything it could not read is listed instead of counted as checked.
+- **Checks every uploaded invoice**: IBAN, Swiss company number (UID), QR reference, VAT total, dates and duplicates. Problems, and amounts above 5'000, put the invoice on hold until you approve it, and anything it could not read is listed instead of counted as checked.
 - **Looks up the company in Zefix**, the Swiss commercial register. If the number belongs to a company the invoice doesn't name, the invoice goes on hold.
 - **Lists your insurance policies**: what each one covers, the deductible, the premium, the yearly total and the last day to cancel. A policy document fills in the form, and you check it before saving.
 - **Exports a tax year** as a ZIP with transactions, totals per account and currency, balances, original files, SHA-256 checksums, and a list of payments that still have no receipt.
@@ -71,7 +71,9 @@ The folders can be empty or missing. If you leave these settings out, the first 
 
 To import scans by themselves, add `SCAN_DIR=./scans` in front of the command and let your scanner save there. Imported files move to `scans/done`. Files that could not be read move to `scans/failed`, with the reason in the log. Each document needs its own file.
 
-With Docker, which adds PostgreSQL, the COBOL programs and text recognition, first create a file named `.env` with a password of at least 12 characters:
+The easiest way with Docker is the [ready-made image](./docs/docker.md). You set a password and start it, and it includes the COBOL programs and text recognition.
+
+To build it yourself, with PostgreSQL, first create a file named `.env` with a password of at least 12 characters:
 
 ```
 APP_PASSWORD='choose-a-long-password'
@@ -92,7 +94,7 @@ npm install
 npm test
 ```
 
-CI also compiles and tests the COBOL programs, runs the storage tests against PostgreSQL, builds the Docker image, and starts the Raspberry Pi setup on an ARM64 machine to check that documents survive an update.
+CI also compiles and tests the COBOL programs, runs the storage tests against PostgreSQL, starts the ready-made Docker setup, and starts the Raspberry Pi setup on an ARM64 machine to check that documents survive an update.
 
 ## Known limits
 
