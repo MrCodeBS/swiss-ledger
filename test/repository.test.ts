@@ -8,7 +8,7 @@ import { parseCamt053Xml } from '../src/connectors/camt053-parser.ts';
 import { createVaultRepository, SEED_TRIAGE_INVOICES } from '../src/db/factory.ts';
 import type { VaultRepository } from '../src/db/repository.ts';
 import type { InsurancePolicy } from '../src/insurance/policy.ts';
-import { matchDmsTransactionsWithCobol, scanInboxDocuments } from '../src/dms/vault.ts';
+import { type GuessedField, matchDmsTransactionsWithCobol, scanInboxDocuments } from '../src/dms/vault.ts';
 
 async function runRepositoryContractSuite(repo: VaultRepository): Promise<void> {
     await repo.init();
@@ -149,6 +149,16 @@ async function runRepositoryContractSuite(repo: VaultRepository): Promise<void> 
     assert.deepEqual(await repo.listPolicies(), [empty]);
     const next = await repo.insertDocuments([letter]);
     assert.deepEqual([next.insertedCount, next.documents[0].asn, next.restored], [1, asn + 1, []]);
+
+    // Guesses are stored, found, and kept until someone confirms them.
+    const unsure = { ...docs[0], asn: 0, sha256: 'e'.repeat(64), storagePath: '', guessed: ['sender', 'date'] as GuessedField[] };
+    const unsureAsn = (await repo.insertDocuments([unsure])).documents[0].asn;
+    assert.deepEqual((await repo.getDocumentByAsn(asn + 1))?.guessed, []);
+    assert.deepEqual((await repo.updateDocumentMetadata(unsureAsn, { docType: 'LETTER' }))?.guessed, ['sender', 'date']);
+    assert.deepEqual((await repo.searchDocuments('', { onlyGuessed: true })).documents.map((d) => d.asn), [unsureAsn]);
+    assert.deepEqual((await repo.updateDocumentMetadata(unsureAsn, { guessed: ['date'] }))?.guessed, ['date']);
+    assert.deepEqual((await repo.updateDocumentMetadata(unsureAsn, { guessed: [] }))?.guessed, []);
+    assert.deepEqual((await repo.searchDocuments('', { onlyGuessed: true })).documents, []);
 
     await repo.recordAudit({
         actorType: 'worker',
