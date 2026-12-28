@@ -2,6 +2,7 @@ import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { type AuditEntry, nextAuditEntry } from '../audit/audit-log.ts';
+import { invoiceIdFor } from '../dms/invoice-extractor.ts';
 import type { DmsDocStatus, DmsDocType, DmsDocument, DmsTransactionLink } from '../dms/vault.ts';
 import type { ExtractedInvoice, InvoiceDecision, RegisterStatus, TriageReason, UncheckedField } from '../domain/invoice-triage.ts';
 import type { BankId, Currency, NormalizedTransaction, ParsedStatement } from '../domain/types.ts';
@@ -17,6 +18,7 @@ import type {
     StoredAccount,
     StoredInvoiceCheck,
     StoredLink,
+    TrashedDocument,
     VaultRepository,
 } from './repository.ts';
 
@@ -77,7 +79,12 @@ CREATE TABLE IF NOT EXISTS documents (
     storage_path TEXT NOT NULL,
     original_path TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'A',
-    excerpt TEXT
+    excerpt TEXT,
+    deleted_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS deleted_documents (
+    asn INTEGER PRIMARY KEY
 );
 
 CREATE TABLE IF NOT EXISTS document_texts (
@@ -169,6 +176,7 @@ function buildCanonicalPath(doc: DmsDocument, asn: number): string {
 }
 
 export class SqliteVaultRepository implements VaultRepository {
+    readonly backupExtension = 'sqlite';
     private readonly dbPath: string;
     private db: DatabaseSync | null = null;
 
@@ -190,6 +198,9 @@ export class SqliteVaultRepository implements VaultRepository {
         if (!cols.some((c) => c.name === 'excerpt')) {
             this.db.exec('ALTER TABLE documents ADD COLUMN excerpt TEXT;');
         }
+        if (!cols.some((c) => c.name === 'deleted_at')) {
+            this.db.exec('ALTER TABLE documents ADD COLUMN deleted_at TEXT;');
+        }
         const checkCols = this.db.prepare('PRAGMA table_info(invoice_decisions)').all() as Array<{ name: string }>;
         if (!checkCols.some((c) => c.name === 'unchecked')) {
             this.db.exec(`ALTER TABLE invoice_decisions ADD COLUMN unchecked TEXT NOT NULL DEFAULT '';
@@ -208,7 +219,7 @@ export class SqliteVaultRepository implements VaultRepository {
     async isEmpty(): Promise<boolean> {
         const db = this.conn();
         const acctRow = db.prepare('SELECT COUNT(*) AS cnt FROM bank_accounts').get() as { cnt: number };
-        const docRow = db.prepare('SELECT COUNT(*) AS cnt FROM documents').get() as { cnt: number };
+        const docRow = db.prepare('SELECT (SELECT COUNT(*) FROM documents) + (SELECT COUNT(*) FROM deleted_documents) AS cnt').get() as { cnt: number };
         return acctRow.cnt === 0 && docRow.cnt === 0;
     }
 
@@ -359,13 +370,16 @@ export class SqliteVaultRepository implements VaultRepository {
 
     async insertDocuments(docs: readonly DmsDocument[]): Promise<DocumentInsertResult> {
         const db = this.conn();
-        const maxRow = db.prepare('SELECT COALESCE(MAX(asn), 0) AS max_asn FROM documents').get() as {
+        const maxRow = db.prepare(
+            'SELECT COALESCE(MAX(asn), 0) AS max_asn FROM (SELECT asn FROM documents UNION ALL SELECT asn FROM deleted_documents)',
+        ).get() as {
             max_asn: number;
         };
         let nextAsn = maxRow.max_asn;
         let insertedCount = 0;
         let duplicatesSkipped = 0;
         const resultingDocs: DmsDocument[] = [];
+        const restored: number[] = [];
 
         const findBySha = db.prepare('SELECT * FROM documents WHERE sha256 = ?');
         const insertStmt = db.prepare(
@@ -379,6 +393,10 @@ export class SqliteVaultRepository implements VaultRepository {
             const existing = findBySha.get(doc.sha256) as DocRow | undefined;
             if (existing) {
                 duplicatesSkipped += 1;
+                if (existing.deleted_at) {
+                    await this.restoreDocument(existing.asn);
+                    restored.push(existing.asn);
+                }
                 resultingDocs.push(rowToDmsDoc(existing));
                 continue;
             }
@@ -412,12 +430,12 @@ export class SqliteVaultRepository implements VaultRepository {
             });
         }
 
-        return { insertedCount, duplicatesSkipped, documents: resultingDocs };
+        return { insertedCount, duplicatesSkipped, documents: resultingDocs, restored };
     }
 
     async searchDocuments(query: string, options: DocumentSearchOptions = {}): Promise<DocumentSearchResult> {
         const db = this.conn();
-        const rows = db.prepare('SELECT * FROM documents ORDER BY asn ASC').all() as DocRow[];
+        const rows = db.prepare('SELECT * FROM documents WHERE deleted_at IS NULL ORDER BY asn ASC').all() as DocRow[];
         const terms = parseSearchTerms(query);
 
         const findText = db.prepare('SELECT doc_asn FROM document_texts WHERE instr(search_text, ?) > 0');
@@ -436,6 +454,48 @@ export class SqliteVaultRepository implements VaultRepository {
         return { ...found, snippets };
     }
 
+    async trashDocument(asn: number): Promise<boolean> {
+        const res = this.conn()
+            .prepare('UPDATE documents SET deleted_at = ? WHERE asn = ? AND deleted_at IS NULL')
+            .run(new Date().toISOString(), asn);
+        if (Number(res.changes) === 0) return false;
+        await this.removeLinks(asn);
+        return true;
+    }
+
+    async restoreDocument(asn: number): Promise<DmsDocument | null> {
+        const res = this.conn().prepare('UPDATE documents SET deleted_at = NULL WHERE asn = ? AND deleted_at IS NOT NULL').run(asn);
+        return Number(res.changes) === 0 ? null : this.getDocumentByAsn(asn);
+    }
+
+    async listTrash(): Promise<TrashedDocument[]> {
+        const rows = this.conn()
+            .prepare('SELECT * FROM documents WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC, asn DESC')
+            .all() as unknown as Array<DocRow & { deleted_at: string }>;
+        return rows.map((r) => ({ ...rowToDmsDoc(r), deletedAt: r.deleted_at }));
+    }
+
+    async deleteTrashedDocument(asn: number): Promise<boolean> {
+        const db = this.conn();
+        db.exec('BEGIN');
+        try {
+            const res = db.prepare('DELETE FROM documents WHERE asn = ? AND deleted_at IS NOT NULL').run(asn);
+            const found = Number(res.changes) > 0;
+            if (found) {
+                db.prepare('INSERT OR IGNORE INTO deleted_documents (asn) VALUES (?)').run(asn);
+                db.prepare('DELETE FROM document_texts WHERE doc_asn = ?').run(asn);
+                db.prepare('DELETE FROM document_transaction_links WHERE doc_asn = ?').run(asn);
+                db.prepare('DELETE FROM invoice_decisions WHERE invoice_id = ?').run(invoiceIdFor(asn));
+                db.prepare('UPDATE insurance_policies SET doc_asn = NULL WHERE doc_asn = ?').run(asn);
+            }
+            db.exec('COMMIT');
+            return found;
+        } catch (err) {
+            db.exec('ROLLBACK');
+            throw err;
+        }
+    }
+
     async saveDocumentText(asn: number, text: string): Promise<void> {
         const stored = toStoredText(text);
         this.conn()
@@ -452,7 +512,7 @@ export class SqliteVaultRepository implements VaultRepository {
 
     async listDocumentsWithoutText(): Promise<DmsDocument[]> {
         const rows = this.conn()
-            .prepare('SELECT * FROM documents WHERE asn NOT IN (SELECT doc_asn FROM document_texts) ORDER BY asn DESC')
+            .prepare('SELECT * FROM documents WHERE deleted_at IS NULL AND asn NOT IN (SELECT doc_asn FROM document_texts) ORDER BY asn DESC')
             .all() as DocRow[];
         return rows.map(rowToDmsDoc);
     }
@@ -488,7 +548,7 @@ export class SqliteVaultRepository implements VaultRepository {
     async listCategoryCounts(): Promise<Record<string, number>> {
         const db = this.conn();
         const rows = db
-            .prepare('SELECT doc_type, COUNT(*) AS cnt FROM documents GROUP BY doc_type')
+            .prepare('SELECT doc_type, COUNT(*) AS cnt FROM documents WHERE deleted_at IS NULL GROUP BY doc_type')
             .all() as Array<{ doc_type: string; cnt: number }>;
         const counts: Record<string, number> = {};
         for (const r of rows) {
@@ -499,7 +559,7 @@ export class SqliteVaultRepository implements VaultRepository {
 
     async getDocumentByAsn(asn: number): Promise<DmsDocument | null> {
         const db = this.conn();
-        const row = db.prepare('SELECT * FROM documents WHERE asn = ?').get(asn) as DocRow | undefined;
+        const row = db.prepare('SELECT * FROM documents WHERE asn = ? AND deleted_at IS NULL').get(asn) as DocRow | undefined;
         return row ? rowToDmsDoc(row) : null;
     }
 
@@ -598,7 +658,8 @@ export class SqliteVaultRepository implements VaultRepository {
             register_name: string | null;
         }>;
 
-        return rows.map((r) => ({
+        const trashed = new Set((await this.listTrash()).map((d) => invoiceIdFor(d.asn)));
+        return rows.filter((r) => !trashed.has(r.invoice_id)).map((r) => ({
             invoiceId: r.invoice_id,
             invoiceNumber: r.invoice_number,
             vendorUid: r.vendor_uid,
@@ -703,6 +764,17 @@ export class SqliteVaultRepository implements VaultRepository {
         }));
     }
 
+    async backupTo(path: string): Promise<void> {
+        this.conn().prepare('VACUUM INTO ?').run(path);
+        const copy = new DatabaseSync(path, { readOnly: true });
+        try {
+            const row = copy.prepare('PRAGMA integrity_check').get() as { integrity_check: string };
+            if (row.integrity_check !== 'ok') throw new Error(`The database copy is damaged: ${row.integrity_check}`);
+        } finally {
+            copy.close();
+        }
+    }
+
     async close(): Promise<void> {
         if (this.db) {
             this.db.close();
@@ -726,6 +798,7 @@ interface DocRow {
     original_path: string;
     status: string;
     excerpt?: string | null;
+    deleted_at?: string | null;
 }
 
 function rowToDmsDoc(row: DocRow): DmsDocument {

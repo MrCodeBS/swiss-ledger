@@ -245,4 +245,26 @@ check_audit "ENTRY|x|$hash_a|$hash_a" 'ERROR|NUMBER' 8
 check_audit "ENTRY|1|$hash_a|" 'ERROR|CHECKSUM' 8
 check_audit "OTHER|1" 'ERROR|UNKNOWN_LINE' 8
 
+check_retention() {
+    local got rc=0
+    got="$(printf '%s\n' "$1" | "$BIN_DIR/retention_check")" || rc=$?
+    [ "$got" = "$2" ] && [ "$rc" -eq "$3" ] || { echo "Retention check: expected RC=$3 and $2, got RC=$rc and $got" >&2; exit 1; }
+}
+check_retention 'TODAY|2026-12-31
+DOC|1|2016-01-01|INVOICE|10810
+DOC|2|2015-12-31|INVOICE|10810
+DOC|3|2024-02-29|LETTER|0
+DOC|4|2024-02-29|LETTER|5' 'KEEP|1|2026-12-31
+FREE|2
+FREE|3
+KEEP|4|2034-12-31
+END|4' 0
+check_retention 'TODAY|2026-12-31' 'END|0' 0
+check_retention 'TODAY|2026-02-29' 'ERROR|DATE' 8
+check_retention 'DOC|1|2016-01-01|INVOICE|1' 'ERROR|NO_TODAY' 8
+check_retention 'TODAY|2026-12-31
+DOC|1|2016-1-01|INVOICE|1' 'ERROR|DATE' 8
+check_retention 'TODAY|2026-12-31
+DOC|1|2016-01-01|INVOICE|' 'ERROR|AMOUNT' 8
+
 echo "cobol-ledger tests passed"

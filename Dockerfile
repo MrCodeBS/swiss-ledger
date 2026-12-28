@@ -15,9 +15,14 @@ RUN make build && make test && make install
 
 FROM node:24-bookworm-slim AS runtime
 
+# The backup needs the pg_dump of the same version as the database in
+# docker-compose.yml. Debian only has an older one.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends libcob4 \
         poppler-utils tesseract-ocr tesseract-ocr-eng tesseract-ocr-deu tesseract-ocr-fra tesseract-ocr-ita \
+        ca-certificates postgresql-common \
+    && /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y \
+    && apt-get install -y --no-install-recommends postgresql-client-16 \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
@@ -31,6 +36,7 @@ COPY --from=cobol-builder /usr/local/bin/doc_classify /usr/local/bin/doc_classif
 COPY --from=cobol-builder /usr/local/bin/insurance_calc /usr/local/bin/insurance_calc
 COPY --from=cobol-builder /usr/local/bin/tax_year /usr/local/bin/tax_year
 COPY --from=cobol-builder /usr/local/bin/audit_check /usr/local/bin/audit_check
+COPY --from=cobol-builder /usr/local/bin/retention_check /usr/local/bin/retention_check
 
 COPY package.json package-lock.json tsconfig.json ./
 RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund

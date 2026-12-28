@@ -1,4 +1,6 @@
 import { type AuditEntry, nextAuditEntry } from '../audit/audit-log.ts';
+import { dumpPostgres } from '../backup/postgres-dump.ts';
+import { invoiceIdFor } from '../dms/invoice-extractor.ts';
 import type { DmsDocStatus, DmsDocType, DmsDocument, DmsTransactionLink } from '../dms/vault.ts';
 import type { ExtractedInvoice, InvoiceDecision, RegisterStatus, TriageReason, UncheckedField } from '../domain/invoice-triage.ts';
 import type { BankId, Currency, NormalizedTransaction, ParsedStatement } from '../domain/types.ts';
@@ -14,6 +16,7 @@ import type {
     StoredAccount,
     StoredInvoiceCheck,
     StoredLink,
+    TrashedDocument,
     VaultRepository,
 } from './repository.ts';
 
@@ -40,6 +43,7 @@ function buildCanonicalPath(doc: DmsDocument, asn: number): string {
 }
 
 export class PostgresVaultRepository implements VaultRepository {
+    readonly backupExtension = 'dump';
     private readonly connectionString: string;
     private pool: PgPool | null = null;
     private workspaceId: string | null = null;
@@ -127,6 +131,15 @@ export class PostgresVaultRepository implements VaultRepository {
             )`,
         );
 
+        await this.pool.query('ALTER TABLE documents ADD COLUMN IF NOT EXISTS deleted_at TEXT');
+        await this.pool.query(
+            `CREATE TABLE IF NOT EXISTS deleted_documents (
+                workspace_id UUID NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+                asn INTEGER NOT NULL,
+                PRIMARY KEY (workspace_id, asn)
+            )`,
+        );
+
         const ws = await this.pool.query<{ id: string }>(
             `INSERT INTO workspaces (name, slug, base_currency)
              VALUES ('Singh Global', 'singh-global', 'CHF')
@@ -154,7 +167,9 @@ export class PostgresVaultRepository implements VaultRepository {
         const pool = this.getPool();
         const ws = this.wsId();
         const acct = await pool.query<{ cnt: string }>('SELECT COUNT(*) AS cnt FROM bank_accounts WHERE workspace_id = $1', [ws]);
-        const doc = await pool.query<{ cnt: string }>('SELECT COUNT(*) AS cnt FROM documents WHERE workspace_id = $1', [ws]);
+        const doc = await pool.query<{ cnt: string }>(
+            `SELECT (SELECT COUNT(*) FROM documents WHERE workspace_id = $1)
+                  + (SELECT COUNT(*) FROM deleted_documents WHERE workspace_id = $1) AS cnt`, [ws]);
         return Number(acct.rows[0].cnt) === 0 && Number(doc.rows[0].cnt) === 0;
     }
 
@@ -365,13 +380,17 @@ export class PostgresVaultRepository implements VaultRepository {
         const pool = this.getPool();
         const ws = this.wsId();
         const maxRes = await pool.query<{ max_asn: number }>(
-            'SELECT COALESCE(MAX(asn), 0) AS max_asn FROM documents WHERE workspace_id = $1',
+            `SELECT COALESCE(MAX(asn), 0) AS max_asn FROM (
+                SELECT asn FROM documents WHERE workspace_id = $1
+                UNION ALL SELECT asn FROM deleted_documents WHERE workspace_id = $1
+             ) numbers`,
             [ws],
         );
         let nextAsn = Number(maxRes.rows[0].max_asn);
         let insertedCount = 0;
         let duplicatesSkipped = 0;
         const resultingDocs: DmsDocument[] = [];
+        const restored: number[] = [];
 
         for (const doc of docs) {
             const existing = await pool.query<PgDocRow>(
@@ -381,6 +400,10 @@ export class PostgresVaultRepository implements VaultRepository {
             );
             if (existing.rows.length > 0) {
                 duplicatesSkipped += 1;
+                if (existing.rows[0].deleted_at) {
+                    await this.restoreDocument(existing.rows[0].asn);
+                    restored.push(existing.rows[0].asn);
+                }
                 resultingDocs.push(pgRowToDmsDoc(existing.rows[0]));
                 continue;
             }
@@ -436,7 +459,7 @@ export class PostgresVaultRepository implements VaultRepository {
             resultingDocs.push({ ...doc, asn, storagePath });
         }
 
-        return { insertedCount, duplicatesSkipped, documents: resultingDocs };
+        return { insertedCount, duplicatesSkipped, documents: resultingDocs, restored };
     }
 
     async searchDocuments(query: string, options: DocumentSearchOptions = {}): Promise<DocumentSearchResult> {
@@ -444,7 +467,7 @@ export class PostgresVaultRepository implements VaultRepository {
         const ws = this.wsId();
         const res = await pool.query<PgDocRow>(
             `${SELECT_DOCUMENT}
-             WHERE d.workspace_id = $1
+             WHERE d.workspace_id = $1 AND d.deleted_at IS NULL
              ORDER BY d.asn ASC`,
             [ws],
         );
@@ -470,6 +493,55 @@ export class PostgresVaultRepository implements VaultRepository {
         return { ...found, snippets };
     }
 
+    async trashDocument(asn: number): Promise<boolean> {
+        const res = await this.getPool().query(
+            'UPDATE documents SET deleted_at = $1 WHERE workspace_id = $2 AND asn = $3 AND deleted_at IS NULL',
+            [new Date().toISOString(), this.wsId(), asn],
+        );
+        if ((res.rowCount ?? 0) === 0) return false;
+        await this.removeLinks(asn);
+        return true;
+    }
+
+    async restoreDocument(asn: number): Promise<DmsDocument | null> {
+        const res = await this.getPool().query(
+            'UPDATE documents SET deleted_at = NULL WHERE workspace_id = $1 AND asn = $2 AND deleted_at IS NOT NULL',
+            [this.wsId(), asn],
+        );
+        return (res.rowCount ?? 0) === 0 ? null : this.getDocumentByAsn(asn);
+    }
+
+    async listTrash(): Promise<TrashedDocument[]> {
+        const res = await this.getPool().query<PgDocRow & { deleted_at: string }>(
+            `${SELECT_DOCUMENT}
+             WHERE d.workspace_id = $1 AND d.deleted_at IS NOT NULL
+             ORDER BY d.deleted_at DESC, d.asn DESC`,
+            [this.wsId()],
+        );
+        return res.rows.map((r) => ({ ...pgRowToDmsDoc(r), deletedAt: r.deleted_at }));
+    }
+
+    async deleteTrashedDocument(asn: number): Promise<boolean> {
+        // One statement, so either everything is gone or nothing. Tags and
+        // links go with the document.
+        const res = await this.getPool().query(
+            `WITH gone AS (
+                DELETE FROM documents WHERE workspace_id = $1 AND asn = $2 AND deleted_at IS NOT NULL RETURNING asn
+             ), noted AS (
+                INSERT INTO deleted_documents (workspace_id, asn) SELECT $1::uuid, asn FROM gone ON CONFLICT DO NOTHING
+             ), texts AS (
+                DELETE FROM document_texts WHERE workspace_id = $1 AND doc_asn IN (SELECT asn FROM gone)
+             ), decisions AS (
+                DELETE FROM invoice_decisions WHERE workspace_id = $1 AND invoice_id = $3 AND EXISTS (SELECT 1 FROM gone)
+             ), policies AS (
+                UPDATE insurance_policies SET doc_asn = NULL WHERE workspace_id = $1 AND doc_asn IN (SELECT asn FROM gone)
+             )
+             SELECT asn FROM gone`,
+            [this.wsId(), asn, invoiceIdFor(asn)],
+        );
+        return res.rows.length > 0;
+    }
+
     async saveDocumentText(asn: number, text: string): Promise<void> {
         const stored = toStoredText(text);
         await this.getPool().query(
@@ -490,7 +562,7 @@ export class PostgresVaultRepository implements VaultRepository {
     async listDocumentsWithoutText(): Promise<DmsDocument[]> {
         const res = await this.getPool().query<PgDocRow>(
             `${SELECT_DOCUMENT}
-             WHERE d.workspace_id = $1
+             WHERE d.workspace_id = $1 AND d.deleted_at IS NULL
                AND NOT EXISTS (SELECT 1 FROM document_texts t WHERE t.workspace_id = d.workspace_id AND t.doc_asn = d.asn)
              ORDER BY d.asn DESC`,
             [this.wsId()],
@@ -557,7 +629,7 @@ export class PostgresVaultRepository implements VaultRepository {
             `SELECT COALESCE(dt.name, 'RECEIPT') AS doc_type, COUNT(*) AS cnt
              FROM documents d
              LEFT JOIN document_types dt ON dt.id = d.document_type_id
-             WHERE d.workspace_id = $1
+             WHERE d.workspace_id = $1 AND d.deleted_at IS NULL
              GROUP BY doc_type`,
             [ws],
         );
@@ -573,7 +645,7 @@ export class PostgresVaultRepository implements VaultRepository {
         const ws = this.wsId();
         const res = await pool.query<PgDocRow>(
             `${SELECT_DOCUMENT}
-             WHERE d.workspace_id = $1 AND d.asn = $2`,
+             WHERE d.workspace_id = $1 AND d.asn = $2 AND d.deleted_at IS NULL`,
             [ws, asn],
         );
         return res.rows.length > 0 ? pgRowToDmsDoc(res.rows[0]) : null;
@@ -690,7 +762,8 @@ export class PostgresVaultRepository implements VaultRepository {
             register_name: string | null;
         }>('SELECT * FROM invoice_decisions WHERE workspace_id = $1 ORDER BY invoice_id ASC', [ws]);
 
-        return res.rows.map((r) => ({
+        const trashed = new Set((await this.listTrash()).map((d) => invoiceIdFor(d.asn)));
+        return res.rows.filter((r) => !trashed.has(r.invoice_id)).map((r) => ({
             invoiceId: r.invoice_id,
             invoiceNumber: r.invoice_number,
             vendorUid: r.vendor_uid,
@@ -831,6 +904,10 @@ export class PostgresVaultRepository implements VaultRepository {
         }));
     }
 
+    async backupTo(path: string): Promise<void> {
+        await dumpPostgres(this.connectionString, path);
+    }
+
     async close(): Promise<void> {
         if (this.pool) {
             await this.pool.end();
@@ -862,6 +939,7 @@ interface PgDocRow {
     tags_csv: string;
     archive_pdfa_path: string | null;
     original_path: string;
+    deleted_at: string | null;
 }
 
 function pgRowToDmsDoc(row: PgDocRow): DmsDocument {

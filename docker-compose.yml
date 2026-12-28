@@ -35,9 +35,12 @@ services:
       APP_PASSWORD: ${APP_PASSWORD:?Set APP_PASSWORD in the .env file, see README}
       DATABASE_URL: postgres://singhglobal:singhglobal@postgres:5432/singhglobal
       DMS_VAULT_DIR: /app/vault
+      BACKUP_DIR: /backups
     # Original documents. Without a volume they are lost when the container is replaced.
     volumes:
       - vault:/app/vault
+      # Every night. Set BACKUP_FOLDER in .env to a USB stick or another disk.
+      - ${BACKUP_FOLDER:-./backups}:/backups
     # Closed to the network by default. The Raspberry Pi guide shows how to connect securely.
     ports:
       - "${APP_ADDRESS:-127.0.0.1}:3000:3000"

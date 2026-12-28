@@ -19,7 +19,8 @@ Open the address it prints, usually http://127.0.0.1:3000. The demo uses invente
 ## What it does
 
 - **Imports bank statements** in the ISO 20022 `CAMT.053` format (versions 04 and 08) and checks that opening balance, entries and closing balance add up.
-- **Sorts documents.** Drop in a PDF, scan or photo, and it detects the category, sender, date, amount and tags. You can correct any result.
+- **Takes whole folders.** Drop files or folders anywhere on the page, or take a photo with your phone. Bank statements and documents can be mixed.
+- **Sorts documents.** It detects the category, sender, date, amount and tags of each one. You can correct any result.
 - **Searches the full text** of every document. "Zurich" also finds Zürich, words can be in any order, and "quotes" find an exact phrase. Each result shows the matching line.
 - **Reads scans**, including pages scanned sideways and PDFs that mix text with scanned pages.
 - **Reads Swiss QR-bills** from photos and PDFs, so the IBAN, amount and reference come from the QR code. A printed total that differs puts the invoice on hold.
@@ -29,7 +30,9 @@ Open the address it prints, usually http://127.0.0.1:3000. The demo uses invente
 - **Looks up the company in Zefix**, the Swiss commercial register. If the number belongs to a company the invoice doesn't name, the invoice goes on hold.
 - **Lists your insurance policies**: what each one covers, the deductible, the premium, the yearly total and the last day to cancel. A policy document fills in the form, and you check it before saving.
 - **Exports a tax year** as a ZIP with transactions, totals per account and currency, balances, original files, SHA-256 checksums, and a list of payments that still have no receipt.
-- **Keeps a history** of every upload, change, invoice decision, export and sign-in, and shows if someone altered it afterwards.
+- **Has a trash.** Deleted documents can be restored. Before one is deleted forever, a COBOL program checks the ten years for which Swiss businesses must keep records.
+- **Backs up every night** and shows when a backup fails. One command brings everything back.
+- **Keeps a history** of every upload, change, deletion, invoice decision, export and sign-in, and shows if someone altered it afterwards.
 
 ## How it works
 
@@ -45,7 +48,7 @@ flowchart LR
     Vault --> Export
 ```
 
-The TypeScript app runs directly on Node.js without a framework. Nine small COBOL programs handle ledger totals, settlement, invoice checks, the document catalog, classification, insurance dates and premiums, the tax-year totals, and the check of the history. The Docker image includes them. Without a COBOL compiler, the app uses its TypeScript versions instead.
+The TypeScript app runs directly on Node.js without a framework. Ten small COBOL programs handle ledger totals, settlement, invoice checks, the document catalog, classification, insurance dates and premiums, the tax-year totals, how long to keep a document, and the check of the history. The Docker image includes them. Without a COBOL compiler, the app uses its TypeScript versions instead.
 
 ### Design decisions
 
@@ -71,6 +74,8 @@ The folders can be empty or missing. If you leave these settings out, the first 
 
 To import scans by themselves, add `SCAN_DIR=./scans` in front of the command and let your scanner save there. Imported files move to `scans/done`. Files that could not be read move to `scans/failed`, with the reason in the log. Each document needs its own file.
 
+Add `BACKUP_DIR=/path/to/a/usb-stick` for a nightly backup. The folder must exist. To restore, stop the app and run `node src/cli/restore.ts latest --yes` with the same settings.
+
 The easiest way with Docker is the [ready-made image](./docs/docker.md). You set a password and start it, and it includes the COBOL programs and text recognition.
 
 To build it yourself, with PostgreSQL, first create a file named `.env` with a password of at least 12 characters:
@@ -94,11 +99,13 @@ npm install
 npm test
 ```
 
-CI also compiles and tests the COBOL programs, runs the storage tests against PostgreSQL, starts the ready-made Docker setup, and starts the Raspberry Pi setup on an ARM64 machine to check that documents survive an update.
+CI also compiles and tests the COBOL programs, runs the storage tests against PostgreSQL, starts the ready-made Docker setup, and starts the Raspberry Pi setup on an ARM64 machine to check that documents survive an update and come back from a backup.
 
 ## Known limits
 
 - There is one password for everyone, without separate users or roles.
+- Files can have up to 25 MB.
+- Backups are not encrypted. A document that you delete forever stays in the backup folder. The history keeps its sender and date.
 - QR codes are read from PNG and JPEG photos and the first 10 pages of a PDF. If a document has several QR-bills, for example for instalments, only the first is used.
 - A stack of invoices scanned into one PDF is stored as one document. Set the scanner to save one file per document.
 - Zefix lists registered companies only. A small business can be genuine without appearing there, so a missing entry is shown as a note and does not block the invoice.

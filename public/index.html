@@ -100,13 +100,28 @@
                 </div>
 
                 <div class="dropzone" id="auto-dropzone">
-                    <span class="dropzone-text">Drop letters, invoices, or PDFs to sort automatically</span>
-                    <div>
-                        <input type="file" id="quick-drop-input" multiple accept=".pdf,.png,.jpg,.jpeg,.spc,.txt,.eml,.md" hidden />
+                    <span class="dropzone-text">Drop files or whole folders anywhere on this page. Bank statements too.</span>
+                    <div class="dropzone-buttons">
+                        <input type="file" id="quick-drop-input" multiple accept=".pdf,.png,.jpg,.jpeg,.spc,.txt,.eml,.md,.xml" hidden />
+                        <input type="file" id="folder-input" webkitdirectory hidden />
+                        <input type="file" id="photo-input" accept="image/jpeg" capture="environment" hidden />
+                        <button type="button" class="btn touch-only" id="photo-btn">Take Photo</button>
                         <button type="button" class="btn" id="quick-drop-btn">Choose Files</button>
+                        <button type="button" class="btn wide-only" id="folder-btn">Choose Folder</button>
                     </div>
                 </div>
-                <div class="sort-results" id="sort-results" role="status" aria-live="polite"></div>
+                <div class="upload-progress hidden" id="upload-progress">
+                    <progress id="upload-bar" aria-label="Upload progress"></progress>
+                    <span id="upload-count" role="status"></span>
+                    <button type="button" class="btn" id="stop-upload-btn">Stop</button>
+                    <button type="button" class="btn hidden" id="retry-upload-btn">Try Failed Again</button>
+                </div>
+                <div class="sort-results" id="sort-results" tabindex="0" role="region" aria-label="Upload results"></div>
+                <div class="care-row">
+                    <span id="backup-status"></span>
+                    <button type="button" class="btn hidden" id="backup-btn">Back Up Now</button>
+                    <button type="button" class="btn" id="open-trash-btn">Trash</button>
+                </div>
                 <p class="mono hidden" id="failed-scans" style="font-size: 0.78rem; color: var(--ink-2);"></p>
 
                 <div class="filter-toolbar">
@@ -378,9 +393,22 @@
                 <div class="upload-msg" id="edit-status" role="status" aria-live="polite"></div>
             </div>
             <div class="dialog-foot">
+                <button type="button" class="btn" id="trash-btn" style="margin-right: auto;">Move to Trash</button>
                 <button type="submit" class="btn btn-primary" id="save-edit-btn">Save</button>
             </div>
         </form>
+    </dialog>
+
+    <dialog id="trash-dialog" aria-labelledby="trash-dialog-title">
+        <div class="dialog-head">
+            <h2 id="trash-dialog-title">Trash</h2>
+            <button type="button" class="btn" id="close-trash-btn">Close</button>
+        </div>
+        <div class="dialog-body">
+            <p class="upload-msg">Documents stay here until you delete them. Businesses must keep records for ten years. For private papers this is only advice.</p>
+            <div id="trash-list"></div>
+            <div class="upload-msg" id="trash-status" role="status" aria-live="polite"></div>
+        </div>
     </dialog>
 
     <dialog id="policy-dialog" aria-labelledby="policy-dialog-title">
@@ -519,6 +547,11 @@
             scan_document: 'Scan imported',
             scan_failed: 'Scan not readable',
             update_document_metadata: 'Document changed',
+            trash_document: 'Moved to trash',
+            restore_document: 'Restored from trash',
+            delete_document: 'Deleted forever',
+            backup_finished: 'Backup made',
+            backup_failed: 'Backup failed',
             upload_statement: 'Statement uploaded',
             override_invoice_decision: 'Invoice decision changed',
             add_policy: 'Policy added',
@@ -683,59 +716,147 @@
             });
         }
 
-        async function uploadFilesAutomatically(fileList) {
-            const resultsEl = document.getElementById('sort-results');
-            resultsEl.innerHTML = '';
-            for (const file of Array.from(fileList)) {
-                try {
-                    const contentBase64 = await readFileBase64(file);
-                    const res = await api('/api/upload/document', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ filename: file.name, contentBase64 }),
-                    });
-                    const data = await res.json();
-                    if (!res.ok) throw new Error(data.error || 'Failed');
-                    const asn = `ASN-${String(data.document.asn).padStart(6, '0')}`;
-                    const line = data.duplicate
-                        ? `${file.name} — already archived (${asn})`
-                        : `${file.name} -> ${CATEGORY_LABELS[data.document.docType] || data.document.docType} · ${data.document.correspondent} · ${asn}`;
-                    const check = data.invoiceCheck;
-                    const verdict = check
-                        ? ` · Invoice check: ${check.decision === 'PAY' ? 'approved' : `on hold (${REASON_LABELS[check.reason] || check.reason})`}`
-                        : '';
-                    resultsEl.appendChild(el('div', '', line + verdict));
-                } catch (err) {
-                    resultsEl.appendChild(el('div', '', `${file.name} — ${err instanceof Error ? err.message : 'Error'}`));
-                }
+        const MAX_FILE_BYTES = 25 * 1024 * 1024;
+        const DOCUMENT_FILE = /\.(pdf|png|jpe?g|spc|txt|eml|md)$/i;
+        const STATEMENT_FILE = /\.xml$/i;
+        const SYSTEM_FILE = /^(\..*|thumbs\.db|desktop\.ini)$/i;
+
+        const resultsEl = document.getElementById('sort-results');
+        const stopBtn = document.getElementById('stop-upload-btn');
+        const retryBtn = document.getElementById('retry-upload-btn');
+        let queue = [];
+        let failed = [];
+        let doneCount = 0;
+        let uploading = false;
+
+        async function sendFile(file) {
+            if (file.size > MAX_FILE_BYTES) throw new Error('larger than 25 MB');
+            const isStatement = STATEMENT_FILE.test(file.name);
+            const res = await api(isStatement ? '/api/upload/statement' : '/api/upload/document', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ filename: file.name, contentBase64: await readFileBase64(file) }),
+            });
+            const data = await res.json();
+            if (res.status === 401) queue = [];
+            if (!res.ok) throw new Error(data.error || 'not saved');
+            if (isStatement) {
+                return data.duplicate ? 'statement already imported' : `${data.bankId.toUpperCase()} statement · ${data.insertedTransactions} new entries`;
             }
+            const asn = `ASN-${String(data.document.asn).padStart(6, '0')}`;
+            if (data.restored) return `back from the trash (${asn})`;
+            if (data.duplicate) return `already archived (${asn})`;
+            const check = data.invoiceCheck;
+            const verdict = check
+                ? ` · Invoice check: ${check.decision === 'PAY' ? 'approved' : `on hold (${REASON_LABELS[check.reason] || check.reason})`}`
+                : '';
+            return `${CATEGORY_LABELS[data.document.docType] || data.document.docType} · ${data.document.correspondent} · ${asn}${verdict}`;
+        }
+
+        function showProgress() {
+            const total = doneCount + queue.length;
+            const bar = document.getElementById('upload-bar');
+            bar.max = Math.max(total, 1);
+            bar.value = doneCount;
+            const problems = failed.length ? ` · ${failed.length} failed` : '';
+            document.getElementById('upload-count').textContent = `${doneCount} of ${total}${uploading ? '' : ' done'}${problems}`;
+            document.getElementById('upload-progress').classList.toggle('hidden', total === 0);
+            stopBtn.classList.toggle('hidden', !uploading);
+            retryBtn.classList.toggle('hidden', uploading || failed.length === 0);
+        }
+
+        function showResult(text, isProblem) {
+            resultsEl.prepend(el('div', isProblem ? 'upload-problem' : '', text));
+        }
+
+        /** One file after another, so a small computer is not overloaded. */
+        async function uploadFiles(files) {
+            if (!uploading) {
+                resultsEl.replaceChildren();
+                doneCount = 0;
+                failed = [];
+            }
+            const wanted = files.filter((f) => !SYSTEM_FILE.test(f.name));
+            for (const file of wanted) {
+                if (DOCUMENT_FILE.test(file.name) || STATEMENT_FILE.test(file.name)) queue.push(file);
+                else showResult(`${file.name} — skipped, this file type is not supported`, true);
+            }
+            showProgress();
+            if (uploading || queue.length === 0) return;
+
+            uploading = true;
+            showProgress();
+            while (queue.length > 0) {
+                const file = queue[0];
+                try {
+                    showResult(`${file.name} → ${await sendFile(file)}`);
+                } catch (err) {
+                    failed.push(file);
+                    showResult(`${file.name} — ${err instanceof Error ? err.message : 'not saved'}`, true);
+                }
+                queue.shift();
+                doneCount += 1;
+                showProgress();
+            }
+            uploading = false;
+            showProgress();
             await loadOverview();
         }
 
-        const dropzone = document.getElementById('auto-dropzone');
-        const quickInput = document.getElementById('quick-drop-input');
-        document.getElementById('quick-drop-btn').addEventListener('click', () => quickInput.click());
-        quickInput.addEventListener('change', () => {
-            if (quickInput.files && quickInput.files.length > 0) {
-                void uploadFilesAutomatically(quickInput.files);
-                quickInput.value = '';
-            }
+        stopBtn.addEventListener('click', () => {
+            // The file being sent right now is finished first.
+            queue = queue.slice(0, 1);
+            showProgress();
         });
-        for (const evName of ['dragenter', 'dragover']) {
-            dropzone.addEventListener(evName, (ev) => {
-                ev.preventDefault();
-                dropzone.classList.add('drag-active');
+        retryBtn.addEventListener('click', () => void uploadFiles(failed));
+        window.addEventListener('beforeunload', (ev) => {
+            if (uploading && queue.length > 0) ev.preventDefault();
+        });
+
+        for (const [buttonId, inputId] of [['quick-drop-btn', 'quick-drop-input'], ['folder-btn', 'folder-input'], ['photo-btn', 'photo-input']]) {
+            const input = document.getElementById(inputId);
+            document.getElementById(buttonId).addEventListener('click', () => input.click());
+            input.addEventListener('change', () => {
+                const files = Array.from(input.files);
+                input.value = '';
+                void uploadFiles(files);
             });
         }
-        for (const evName of ['dragleave', 'drop']) {
-            dropzone.addEventListener(evName, (ev) => {
-                ev.preventDefault();
-                dropzone.classList.remove('drag-active');
-            });
+
+        async function filesIn(entry) {
+            if (entry.isFile) return [await new Promise((resolve, reject) => entry.file(resolve, reject))];
+            const reader = entry.createReader();
+            const files = [];
+            // Browsers return at most 100 entries per call.
+            for (;;) {
+                const entries = await new Promise((resolve, reject) => reader.readEntries(resolve, reject));
+                if (entries.length === 0) return files;
+                for (const child of entries) files.push(...(await filesIn(child)));
+            }
         }
-        dropzone.addEventListener('drop', (ev) => {
-            if (ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files.length > 0) {
-                void uploadFilesAutomatically(ev.dataTransfer.files);
+
+        const dropzone = document.getElementById('auto-dropzone');
+        const dragsFiles = (ev) => ev.dataTransfer?.types.includes('Files') && !ev.target.closest?.('dialog');
+        window.addEventListener('dragover', (ev) => {
+            if (!dragsFiles(ev)) return;
+            ev.preventDefault();
+            dropzone.classList.add('drag-active');
+        });
+        window.addEventListener('dragleave', (ev) => {
+            if (!ev.relatedTarget) dropzone.classList.remove('drag-active');
+        });
+        window.addEventListener('drop', async (ev) => {
+            if (!dragsFiles(ev)) return;
+            ev.preventDefault();
+            dropzone.classList.remove('drag-active');
+            // The browser empties the list after this event, so read it before waiting.
+            const plain = Array.from(ev.dataTransfer.files);
+            const entries = Array.from(ev.dataTransfer.items).map((item) => item.webkitGetAsEntry?.()).filter(Boolean);
+            if (dropzone.closest('[data-panel]').classList.contains('hidden')) selectTab(document.querySelector('[data-tab="dms"]'));
+            try {
+                await uploadFiles(entries.length > 0 ? (await Promise.all(entries.map(filesIn))).flat() : plain);
+            } catch {
+                showResult('This folder could not be read. Use Choose Folder instead.', true);
             }
         });
 
@@ -884,6 +1005,92 @@
             if (asn === editedAsn) content.textContent = res.ok ? data.text || 'No text was found.' : data.error;
         });
 
+        document.getElementById('trash-btn').addEventListener('click', async () => {
+            const res = await api(`/api/documents/${editedAsn}`, { method: 'DELETE' });
+            if (!res.ok) {
+                editStatus.textContent = (await res.json()).error || 'Not deleted';
+                return;
+            }
+            editDialog.close();
+            await loadOverview();
+        });
+
+        const trashDialog = document.getElementById('trash-dialog');
+        const trashStatus = document.getElementById('trash-status');
+        const swissDate = (iso) => new Date(iso).toLocaleDateString('de-CH');
+
+        async function changeTrash(method, path, doneMessage) {
+            const res = await api(`/api/trash/${path}`, { method });
+            trashStatus.textContent = res.ok ? doneMessage : (await res.json()).error || 'Did not work';
+            await loadTrash();
+            await loadOverview();
+        }
+
+        async function loadTrash() {
+            const { documents } = await (await api('/api/trash')).json();
+            document.getElementById('trash-list').replaceChildren(...documents.map((doc) => {
+                const row = el('div', 'trash-item');
+                const info = el('div');
+                info.append(
+                    el('strong', '', doc.correspondent),
+                    el('div', 'mono', `ASN-${String(doc.asn).padStart(6, '0')} · ${swissDate(doc.date)} · ${doc.currency} ${doc.amountSwiss}`),
+                    el('div', 'upload-msg', doc.keepUntil ? `Keep until ${swissDate(doc.keepUntil)}` : 'No need to keep it'),
+                );
+                const restore = el('button', 'btn', 'Restore');
+                restore.addEventListener('click', () => void changeTrash('POST', `${doc.asn}/restore`, `${doc.correspondent} is back.`));
+                const remove = el('button', 'btn', 'Delete Forever');
+                remove.addEventListener('click', () => {
+                    const advice = doc.keepUntil ? `Businesses must keep this until ${swissDate(doc.keepUntil)}. ` : '';
+                    if (!window.confirm(`${advice}Delete "${doc.correspondent}" and its file forever? Only an older backup would still have it.`)) return;
+                    void changeTrash('DELETE', `${doc.asn}${doc.keepUntil ? '?early=yes' : ''}`, `${doc.correspondent} was deleted.`);
+                });
+                for (const button of [restore, remove]) {
+                    button.type = 'button';
+                    button.setAttribute('aria-label', `${button.textContent}: ${doc.correspondent}, document ${doc.asn}`);
+                }
+                row.append(info, restore, remove);
+                return row;
+            }));
+            if (documents.length === 0) document.getElementById('trash-list').replaceChildren(el('p', '', 'The trash is empty.'));
+        }
+
+        document.getElementById('open-trash-btn').addEventListener('click', async () => {
+            trashStatus.textContent = '';
+            await loadTrash();
+            trashDialog.showModal();
+        });
+        document.getElementById('close-trash-btn').addEventListener('click', () => trashDialog.close());
+
+        const backupStatus = document.getElementById('backup-status');
+        const backupBtn = document.getElementById('backup-btn');
+
+        function showBackup(backup) {
+            backupBtn.classList.toggle('hidden', !backup);
+            backupStatus.classList.toggle('backup-problem', !backup || Boolean(backup.error) || backup.sameDisk);
+            if (!backup) {
+                backupStatus.textContent = 'No nightly backup is set up.';
+                return;
+            }
+            const last = backup.lastAt ? `Last backup: ${new Date(backup.lastAt).toLocaleString('de-CH', { dateStyle: 'short', timeStyle: 'short' })}.` : 'No backup yet.';
+            const problem = backup.error
+                ? ` The latest one failed: ${backup.error}`
+                : backup.sameDisk
+                  ? ' It is on the same disk as your documents, so it does not help if the disk breaks.'
+                  : '';
+            backupStatus.textContent = last + problem;
+        }
+
+        backupBtn.addEventListener('click', async () => {
+            backupBtn.disabled = true;
+            backupStatus.textContent = 'Backing up...';
+            try {
+                await api('/api/backup', { method: 'POST' });
+            } finally {
+                backupBtn.disabled = false;
+                await loadOverview();
+            }
+        });
+
         document.getElementById('close-edit-btn').addEventListener('click', () => editDialog.close());
         document.getElementById('edit-form').addEventListener('submit', async (ev) => {
             ev.preventDefault();
@@ -944,6 +1151,8 @@
             document.getElementById('logout-form').classList.toggle('hidden', !data.signedIn);
             const failedScans = document.getElementById('failed-scans');
             failedScans.classList.toggle('hidden', !data.failedScans);
+            document.getElementById('open-trash-btn').textContent = data.trashCount ? `Trash (${data.trashCount})` : 'Trash';
+            showBackup(data.backup);
             failedScans.textContent = `Scans that could not be read: ${data.failedScans}. They are in the "failed" folder.`;
             document.getElementById('kpi-liquidity').textContent = `CHF ${data.totalLiquiditySwiss}`;
             document.getElementById('kpi-accounts-note').textContent =
@@ -1223,8 +1432,13 @@
                 return `${d.invoiceId}: ${DECISION_LABELS[d.from]} → ${DECISION_LABELS[d.to]}`;
             }
             if (action === 'upload_document' || action === 'scan_document') {
-                return [`Document ${d.asn}`, d.correspondent, d.duplicate ? 'already stored' : null].filter(Boolean).join(' · ');
+                return [`Document ${d.asn}`, d.correspondent, d.restored ? 'back from the trash' : d.duplicate ? 'already stored' : null].filter(Boolean).join(' · ');
             }
+            if (['trash_document', 'restore_document', 'delete_document'].includes(action)) {
+                return [`Document ${d.asn}`, d.correspondent, d.early ? `before ${d.keepUntil}` : null].filter(Boolean).join(' · ');
+            }
+            if (action === 'backup_finished') return `${d.newFiles} new files`;
+            if (action === 'backup_failed') return d.reason;
             if (action === 'upload_statement') return `${d.iban} · ${d.inserted} new entries`;
             if (action === 'export_tax_year') return String(d.year);
             if (action === 'seed_fixtures') return `${d.statements} statements, ${d.documents} documents`;

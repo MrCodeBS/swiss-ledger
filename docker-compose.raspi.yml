@@ -3,6 +3,8 @@
 services:
   postgres:
     mem_limit: 256m
+    # Its password is public, so other programs on the Pi must not reach it.
+    ports: !reset []
     command:
       - "postgres"
       - "-c"

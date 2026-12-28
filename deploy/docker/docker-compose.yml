@@ -13,11 +13,13 @@ services:
       BANK_IMPORTS_DIR: /bank-imports
       DMS_INBOX_DIR: /inbox
       SCAN_DIR: /scans
+      BACKUP_DIR: /backups
     volumes:
       # Database and original documents. "docker compose down -v" deletes them.
       - data:/data
       - ${BANK_FOLDER:-./bank-imports}:/bank-imports:ro
       - ${SCAN_FOLDER:-./scans}:/scans
+      - ${BACKUP_FOLDER:-./backups}:/backups
     # Only this computer can connect. See docs/raspberry-pi.md for other devices.
     ports:
       - "127.0.0.1:${APP_PORT:-3000}:3000"
