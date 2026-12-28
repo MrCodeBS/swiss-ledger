@@ -3,6 +3,7 @@ node_modules/
 /bank-imports/
 /inbox/
 /scans/
+/backups/
 /data/
 /vault/
 /services/cobol-ledger/bin/

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Uploads an invoice to a fresh, empty setup, replaces the app container, and
-# checks that the invoice is still there. For CI; it adds a test document.
+# Uploads an invoice to a fresh, empty setup, replaces the app container, checks
+# that the invoice is still there, deletes it and restores it from the backup. For CI; it adds a test document.
 set -euo pipefail
 : "${APP_PASSWORD:?}"
 
@@ -26,6 +26,10 @@ LAN_ADDRESS="$(hostname -I | awk '{print $1}')"
 [ -n "$LAN_ADDRESS" ] || { echo "FAIL: no network address to test" >&2; exit 1; }
 if curl -s -o /dev/null --connect-timeout 5 "http://$LAN_ADDRESS:3000/health"; then
     echo "FAIL: the app answers on $LAN_ADDRESS" >&2
+    exit 1
+fi
+if (exec 3<>/dev/tcp/127.0.0.1/5432) 2>/dev/null; then
+    echo "FAIL: other programs on this computer can reach the database" >&2
     exit 1
 fi
 
@@ -62,6 +66,20 @@ docker compose up -d --force-recreate --no-deps --wait --wait-timeout 120 app
 login
 curl -fsS -b "$WORK/cookies" "$BASE/api/documents/1/file" > "$WORK/after.txt"
 cmp "$WORK/invoice.txt" "$WORK/after.txt" || { echo "FAIL: the document changed or was lost" >&2; exit 1; }
+
+echo "Deleting the invoice and restoring it from the backup..."
+curl -fsS -b "$WORK/cookies" -X POST "$BASE/api/backup"; echo
+curl -fsS -b "$WORK/cookies" -X DELETE "$BASE/api/documents/1"; echo
+curl -fsS -b "$WORK/cookies" -X DELETE "$BASE/api/trash/1?early=yes"; echo
+CODE="$(curl -s -o /dev/null -w '%{http_code}' -b "$WORK/cookies" "$BASE/api/documents/1/file")"
+[ "$CODE" = 404 ] || { echo "FAIL: the deleted invoice is still there" >&2; exit 1; }
+docker compose stop app
+docker compose run --rm -T app node src/cli/restore.ts latest --yes
+docker compose up -d --no-deps --wait --wait-timeout 120 app
+login
+curl -fsS -b "$WORK/cookies" "$BASE/api/documents/1/file" > "$WORK/restored.txt"
+cmp "$WORK/invoice.txt" "$WORK/restored.txt" || { echo "FAIL: the backup did not bring the invoice back" >&2; exit 1; }
+curl -fsS -b "$WORK/cookies" "$BASE/api/audit" | grep -q '"problems":\[\]' || { echo "FAIL: the restored history has errors" >&2; exit 1; }
 
 echo "OK: the document survived"
 docker stats --no-stream --format '{{.Name}} {{.MemUsage}}'
