@@ -21,6 +21,7 @@ Open the address it prints, usually http://127.0.0.1:3000. The demo uses invente
 - **Imports bank statements** in the ISO 20022 `CAMT.053` format (versions 04 and 08) and checks that opening balance, entries and closing balance add up.
 - **Sorts documents.** Drop in a PDF, scan or photo, and it detects the category, sender, date, amount and tags. You can correct any result.
 - **Reads Swiss QR-bills** from photos and PDFs, so the IBAN, amount and reference come from the QR code. A printed total that differs puts the invoice on hold.
+- **Imports scans by itself.** Let your scanner save to a folder, and new PDFs, JPEGs and PNGs are filed within seconds.
 - **Matches documents to payments** by QR reference, or by amount and date.
 - **Checks every uploaded invoice**: IBAN, Swiss company number (UID), QR reference, VAT total, dates and duplicates. Problems put the invoice on hold until you approve it, and anything it could not read is listed instead of counted as checked.
 - **Looks up the company in Zefix**, the Swiss commercial register. If the number belongs to a company the invoice doesn't name, the invoice goes on hold.
@@ -63,6 +64,8 @@ BANK_IMPORTS_DIR=./bank-imports DMS_INBOX_DIR=./inbox npm run web
 
 The folders can be empty or missing. If you leave these settings out, the first start loads the sample data. You can then upload statements and documents in the browser. Run `npm install` once to read QR codes in photos. PDFs and scans also need `poppler-utils`, and scans need `tesseract-ocr`.
 
+To import scans by themselves, add `SCAN_DIR=./scans` in front of the command and let your scanner save there. Imported files move to `scans/done`. Files that could not be read move to `scans/failed`, with the reason in the log. Each document needs its own file.
+
 With Docker, which adds PostgreSQL, the COBOL programs and text recognition, first create a file named `.env` with a password of at least 12 characters:
 
 ```
@@ -90,6 +93,7 @@ CI also compiles and tests the COBOL programs, runs the storage tests against Po
 
 - There is one password for everyone, without separate users or roles.
 - QR codes are read from PNG and JPEG photos and the first 10 pages of a PDF. If a document has several QR-bills, for example for instalments, only the first is used.
+- A stack of invoices scanned into one PDF is stored as one document. Set the scanner to save one file per document.
 - Zefix lists registered companies only. A small business can be genuine without appearing there, so a missing entry is shown as a note and does not block the invoice.
 - A passed check means the data is consistent. It does not prove that an invoice is genuine.
 - Text recognition has not been tested on real scans yet.

@@ -105,6 +105,7 @@
                     </div>
                 </div>
                 <div class="sort-results" id="sort-results" role="status" aria-live="polite"></div>
+                <p class="mono hidden" id="failed-scans" style="font-size: 0.78rem; color: var(--ink-2);"></p>
 
                 <div class="filter-toolbar">
                     <div class="category-strip" id="category-strip" role="group" aria-label="Category filter"></div>
@@ -643,6 +644,9 @@
             const data = await res.json();
 
             document.getElementById('logout-form').classList.toggle('hidden', !data.signedIn);
+            const failedScans = document.getElementById('failed-scans');
+            failedScans.classList.toggle('hidden', !data.failedScans);
+            failedScans.textContent = `Scans that could not be read: ${data.failedScans}. They are in the "failed" folder.`;
             document.getElementById('kpi-liquidity').textContent = `CHF ${data.totalLiquiditySwiss}`;
             document.getElementById('kpi-accounts-note').textContent =
                 `${data.accounts.length} accounts`;
