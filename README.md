@@ -69,7 +69,9 @@ The folders can be empty or missing. If you leave these settings out, the first 
 
 To import scans by themselves, add `SCAN_DIR=./scans` in front of the command and let your scanner save there. Imported files move to `scans/done`. Files that could not be read move to `scans/failed`, with the reason in the log. Each document needs its own file.
 
-With Docker, which adds PostgreSQL, the COBOL programs and text recognition, first create a file named `.env` with a password of at least 12 characters:
+The easiest way with Docker is the [ready-made image](./docs/docker.md). You set a password and start it, and it includes the COBOL programs and text recognition.
+
+To build it yourself, with PostgreSQL, first create a file named `.env` with a password of at least 12 characters:
 
 ```
 APP_PASSWORD='choose-a-long-password'
@@ -90,7 +92,7 @@ npm install
 npm test
 ```
 
-CI also compiles and tests the COBOL programs, runs the storage tests against PostgreSQL, builds the Docker image, and starts the Raspberry Pi setup on an ARM64 machine to check that documents survive an update.
+CI also compiles and tests the COBOL programs, runs the storage tests against PostgreSQL, starts the ready-made Docker setup, and starts the Raspberry Pi setup on an ARM64 machine to check that documents survive an update.
 
 ## Known limits
 

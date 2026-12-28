@@ -1,0 +1,10 @@
+.git
+.github
+node_modules
+.env
+bank-imports
+inbox
+scans
+data
+vault
+services/cobol-ledger/bin
