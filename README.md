@@ -23,7 +23,7 @@ Open the address it prints, usually http://127.0.0.1:3000. The demo uses invente
 - **Reads Swiss QR-bills** from photos and PDFs, so the IBAN, amount and reference come from the QR code. A printed total that differs puts the invoice on hold.
 - **Imports scans by itself.** Let your scanner save to a folder, and new PDFs, JPEGs and PNGs are filed within seconds.
 - **Matches documents to payments** by QR reference, or by amount and date.
-- **Checks every uploaded invoice**: IBAN, Swiss company number (UID), QR reference, VAT total, dates and duplicates. Problems put the invoice on hold until you approve it, and anything it could not read is listed instead of counted as checked.
+- **Checks every uploaded invoice**: IBAN, Swiss company number (UID), QR reference, VAT total, dates and duplicates. Problems, and amounts above 5'000, put the invoice on hold until you approve it, and anything it could not read is listed instead of counted as checked.
 - **Looks up the company in Zefix**, the Swiss commercial register. If the number belongs to a company the invoice doesn't name, the invoice goes on hold.
 - **Exports a tax year** as a ZIP with transactions, balances, original files, SHA-256 checksums, and a list of payments that still have no receipt.
 

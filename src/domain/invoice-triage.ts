@@ -40,6 +40,7 @@ export type TriageReason =
     | 'DUE_BEFORE_ISSUE'
     | 'BLACKLISTED'
     | 'DUPLICATE_INVOICE'
+    | 'AMOUNT_OVER_LIMIT'
     | 'MISSING_DATA'
     | 'REGISTER_MISMATCH';
 
@@ -67,6 +68,9 @@ export interface InvoiceTriageReport {
     rereadCount: number;
     engine: 'gnucobol' | 'ts-fallback';
 }
+
+/** Larger invoices need approval by hand. Same value as WS-AMOUNT-LIMIT in COBOL. */
+const AMOUNT_LIMIT_MINOR = 500_000n;
 
 function compactDate(isoDate: string): string {
     return isoDate.replaceAll('-', '').slice(0, 8);
@@ -137,6 +141,8 @@ export function evaluateInvoiceTriage(
             const invKey = `${uid}|${inv.invoiceNumber.trim().toUpperCase()}`;
             if ((qrr.length > 0 && paidQrrs.has(qrr)) || paidKeys.has(invKey)) {
                 reason = 'DUPLICATE_INVOICE';
+            } else if (inv.totalMinor > AMOUNT_LIMIT_MINOR) {
+                reason = 'AMOUNT_OVER_LIMIT';
             }
         }
 
