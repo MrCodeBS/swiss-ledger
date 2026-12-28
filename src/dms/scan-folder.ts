@@ -2,7 +2,7 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync
 import { extname, join, parse } from 'node:path';
 
 const EXTENSIONS = new Set(['.pdf', '.png', '.jpg', '.jpeg']);
-const MAX_SCAN_BYTES = 25 * 1024 * 1024;
+const MAX_SCAN_BYTES = 100 * 1024 * 1024;
 const CHECK_EVERY_MS = 5000;
 /** Scanners pause between pages, so a file without its ending gets this long. */
 const UNFINISHED_LIMIT_MS = 120_000;
@@ -79,7 +79,7 @@ export function createScanFolder({ dir, importScan, onFailed, now = Date.now }: 
 
         const unfinishedTooLong = now() - file.unchangedSince >= UNFINISHED_LIMIT_MS;
         try {
-            if (stat.size > MAX_SCAN_BYTES) throw new UnreadableScan('larger than 25 MB');
+            if (stat.size > MAX_SCAN_BYTES) throw new UnreadableScan('larger than 100 MB');
             const bytes = readFileSync(path);
             const ext = extname(filename).toLowerCase();
             const startsRight = hasExpectedStart(bytes, ext);

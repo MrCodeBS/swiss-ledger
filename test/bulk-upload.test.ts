@@ -7,13 +7,13 @@ import test from 'node:test';
 import { bankFromIban } from '../src/domain/swiss-banks.ts';
 import { createSinghGlobalServer } from '../src/web/server.ts';
 
-async function withApp(run: (upload: (path: string, body: unknown) => Promise<Response>) => Promise<void>): Promise<void> {
+async function withApp(run: (upload: (path: string, body: unknown) => Promise<Response>, base: string) => Promise<void>): Promise<void> {
     const dir = mkdtempSync(join(tmpdir(), 'bulk-'));
     const server = createSinghGlobalServer({ sqlitePath: join(dir, 'x.sqlite'), vaultDir: join(dir, 'vault'), seedFixtures: false });
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
     try {
-        await run((path, body) => fetch(base + path, { method: 'POST', body: JSON.stringify(body) }));
+        await run((path, body) => fetch(base + path, { method: 'POST', body: JSON.stringify(body) }), base);
     } finally {
         server.closeAllConnections();
         await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -50,6 +50,29 @@ test('a 20 MB scan is accepted and a file over the limit gets a clear answer', a
         const tooLarge = await upload('/api/upload/document', { filename: 'scan.txt', contentBase64: photo(30) });
         assert.equal(tooLarge.status, 413);
         assert.match(((await tooLarge.json()) as { error: string }).error, /25 MB/);
+    });
+});
+
+test('a file sent as it is can have up to 100 MB', async () => {
+    await withApp(async (_upload, base) => {
+        const send = (body: Buffer, details: string) =>
+            fetch(`${base}/api/upload/document`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream', 'X-Document': details }, body });
+        const details = (fields: object) => encodeURIComponent(JSON.stringify(fields));
+
+        const text = Buffer.concat([Buffer.from('Muster AG\n03.02.2026\n'), Buffer.alloc(60 * 1024 * 1024, 'x')]);
+        const res = await send(text, details({ filename: 'Übersicht.txt', docType: 'LETTER', tags: 'büro' }));
+        assert.equal(res.status, 201);
+        const { document } = (await res.json()) as { document: { asn: number; docType: string; correspondent: string; tags: string[] } };
+        assert.deepEqual([document.docType, document.correspondent, document.tags.includes('büro')], ['LETTER', 'Muster AG', true]);
+        const stored = Buffer.from(await (await fetch(`${base}/api/documents/${document.asn}/file`)).arrayBuffer());
+        assert.ok(stored.equals(text), 'every byte arrives');
+
+        const tooLarge = await send(Buffer.alloc(101 * 1024 * 1024), details({ filename: 'a.pdf' }));
+        assert.equal(tooLarge.status, 413);
+        assert.match(((await tooLarge.json()) as { error: string }).error, /100 MB/);
+
+        assert.equal((await send(Buffer.alloc(0), details({ filename: 'a.txt' }))).status, 400);
+        for (const bad of ['%', 'null', '5', '%7B']) assert.equal((await send(Buffer.from('a'), bad)).status, 400, bad);
     });
 });
 
