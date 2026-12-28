@@ -45,6 +45,18 @@ async function runRepositoryContractSuite(repo: VaultRepository): Promise<void> 
     assert.equal(search.documents.length, 1);
     assert.equal(search.totalMinor, 34280n);
 
+    assert.deepEqual((await repo.listDocumentsWithoutText()).map((d) => d.asn), [3, 2, 1]);
+    assert.equal(await repo.getDocumentText(1), null);
+    await repo.saveDocumentText(1, 'Garantie 24 Monate\nKaffee-\nmaschine, Zürich\0');
+    await repo.saveDocumentText(1, 'Garantie 24 Monate\nKaffeema-\nschine, Zürich\0');
+    await repo.saveDocumentText(2, "100%_\\ Ökostrom CHF 1'234.50");
+    const asnsFor = async (q: string) => (await repo.searchDocuments(q)).documents.map((d) => d.asn).sort();
+    for (const q of ['garantie zurich', 'ZUERICH coop', 'kaffeemaschine', '"24 monate"']) assert.deepEqual(await asnsFor(q), [1], q);
+    for (const q of ['1234.50', '100%_\\', 'oekostrom', '342.80']) assert.deepEqual(await asnsFor(q), [2], q);
+    for (const q of ['garantie ewz', '"monate 24"', "' OR 1=1 --"]) assert.deepEqual(await asnsFor(q), [], q);
+    assert.deepEqual([...(await repo.searchDocuments('garantie')).snippets], [[1, 'Garantie 24 Monate']]);
+    assert.deepEqual((await repo.listDocumentsWithoutText()).map((d) => d.asn), [3]);
+
     const storedDoc = await repo.getDocumentByAsn(2);
     assert.ok(storedDoc);
     assert.equal(storedDoc.correspondent, 'EWZ Elektrizitätswerk');
@@ -60,11 +72,15 @@ async function runRepositoryContractSuite(repo: VaultRepository): Promise<void> 
     assert.equal(edited?.docType, 'GOVERNMENT');
     assert.deepEqual(edited?.tags, ['2026', 'tax']);
     assert.equal(edited?.excerpt, letter.excerpt);
+    const corrected = await repo.updateDocumentMetadata(asn, { date: '2027-03-31', currency: 'EUR', amountMinor: 1995n });
+    assert.deepEqual([corrected?.date, corrected?.currency, corrected?.amountMinor, corrected?.docType], ['2027-03-31', 'EUR', 1995n, 'GOVERNMENT']);
 
     const match = matchDmsTransactionsWithCobol(docRes.documents, [zkbStmt]);
     await repo.saveLinks(match.links);
     const links = await repo.listLinks();
     assert.ok(links.length >= 2);
+    await repo.removeLinks(links[0].asn);
+    assert.ok(!(await repo.listLinks()).some((l) => l.asn === links[0].asn));
 
     const triage = triageInvoicesWithCobol(SEED_TRIAGE_INVOICES);
     await repo.upsertInvoiceDecisions(SEED_TRIAGE_INVOICES, triage.decisions);

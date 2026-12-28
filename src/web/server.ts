@@ -252,6 +252,7 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
                     storagePath: sortedPath,
                 };
             writeSortedArchiveCopy(vaultDir, sortedPath, storedPath);
+            await repo.saveDocumentText(saved.asn, text);
         }
 
         const check =
@@ -289,6 +290,19 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
         return result;
     }
 
+    let closing = false;
+    /** Makes documents searchable that were stored by an older version. */
+    async function readMissingTexts(): Promise<void> {
+        for (const doc of await repo.listDocumentsWithoutText()) {
+            if (closing) return;
+            const text = existsSync(doc.sourceFile)
+                ? await readDocumentText(readFileSync(doc.sourceFile), basename(doc.sourceFile))
+                : '';
+            if (closing) return;
+            await repo.saveDocumentText(doc.asn, text);
+        }
+    }
+
     async function savePolicy(id: string, form: PolicyForm, before: InsurancePolicy | null) {
         const policy = parsePolicyForm(id, form);
         if (policy.docAsn !== null && !(await repo.getDocumentByAsn(policy.docAsn))) {
@@ -318,6 +332,8 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
                         for (const doc of imported) await checkStoredDocument(doc);
                     }
                 }
+                // In the background: many scans can take minutes.
+                void readMissingTexts().catch((err) => console.warn('Some documents are not searchable yet:', err));
             })();
         }
         return initPromise;
@@ -393,7 +409,7 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
                     categoryCounts,
                     totalFormatted: formatMinor(search.totalMinor),
                     totalSwiss: formatSwissMinor(search.totalMinor),
-                    documents: search.documents.map(serializeDocument),
+                    documents: search.documents.map((d) => ({ ...serializeDocument(d), snippet: search.snippets.get(d.asn) ?? null })),
                 });
                 return;
             }
@@ -483,6 +499,13 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
                 return;
             }
 
+            const textMatch = /^\/api\/documents\/(\d+)\/text$/.exec(pathname);
+            if (method === 'GET' && textMatch) {
+                const text = await repo.getDocumentText(Number(textMatch[1]));
+                sendJson(res, text === null ? 404 : 200, text === null ? { error: 'This document has not been read yet' } : { text });
+                return;
+            }
+
             const patchDocMatch = /^\/api\/documents\/(\d+)$/.exec(pathname);
             if (method === 'PATCH' && patchDocMatch) {
                 const asn = Number(patchDocMatch[1]);
@@ -491,7 +514,23 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
                     sendJson(res, 404, { error: 'Document not found' });
                     return;
                 }
-                const body = await readJsonBody<{ docType?: string; correspondent?: string; tags?: string[] | string }>(req);
+                const body = await readJsonBody<{
+                    docType?: string;
+                    correspondent?: string;
+                    date?: string;
+                    currency?: string;
+                    amount?: string;
+                    tags?: string[] | string;
+                }>(req);
+                const nextDate = body.date?.trim() || existing.date;
+                if (!isValidIsoDate(nextDate)) {
+                    sendJson(res, 400, { error: `Invalid document date: ${nextDate}` });
+                    return;
+                }
+                const nextCurrency = body.currency?.trim() ? normalizeCurrency(body.currency) : existing.currency;
+                const nextAmount = body.amount?.trim() ? parseDecimalToMinor(body.amount) : existing.amountMinor;
+                const paymentChanged =
+                    nextDate !== existing.date || nextCurrency !== existing.currency || nextAmount !== existing.amountMinor;
                 const nextType = parseOptionalDocType(body.docType) ?? existing.docType;
                 const nextSender = body.correspondent?.trim() || existing.correspondent;
                 const nextTags = Array.isArray(body.tags)
@@ -501,7 +540,7 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
                       : existing.tags;
 
                 const newStoragePath = buildSortedArchivePath(
-                    existing.date,
+                    nextDate,
                     nextType,
                     nextSender,
                     existing.asn,
@@ -518,12 +557,19 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
                 const updated = await repo.updateDocumentMetadata(asn, {
                     docType: nextType,
                     correspondent: nextSender,
+                    date: nextDate,
+                    currency: nextCurrency,
+                    amountMinor: nextAmount,
                     tags: nextTags,
                     storagePath: newStoragePath,
                 });
                 const changes: Record<string, [unknown, unknown]> = {};
                 if (nextType !== existing.docType) changes.docType = [existing.docType, nextType];
                 if (nextSender !== existing.correspondent) changes.correspondent = [existing.correspondent, nextSender];
+                if (nextDate !== existing.date) changes.date = [existing.date, nextDate];
+                if (nextCurrency !== existing.currency || nextAmount !== existing.amountMinor) {
+                    changes.amount = [`${existing.currency} ${formatMinor(existing.amountMinor)}`, `${nextCurrency} ${formatMinor(nextAmount)}`];
+                }
                 if (nextTags.join() !== existing.tags.join()) changes.tags = [existing.tags, nextTags];
                 if (Object.keys(changes).length > 0) {
                     await repo.recordAudit({
@@ -532,6 +578,12 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
                         entityType: 'document',
                         metadata: { asn, changes },
                     });
+                }
+
+                // The old match may belong to the wrong amount or date.
+                if (paymentChanged) {
+                    await repo.removeLinks(asn);
+                    await rematchAllStoredDocuments(repo);
                 }
 
                 // Existing results are kept, so a manual decision is never overwritten.
@@ -705,6 +757,9 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
         server.on('listening', () => scanFolder.start());
         server.on('close', () => scanFolder.stop());
     }
+    server.on('close', () => {
+        closing = true;
+    });
     if (ownsRepo) {
         server.on('close', () => {
             void repo.close();

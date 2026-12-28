@@ -20,6 +20,8 @@ Open the address it prints, usually http://127.0.0.1:3000. The demo uses invente
 
 - **Imports bank statements** in the ISO 20022 `CAMT.053` format (versions 04 and 08) and checks that opening balance, entries and closing balance add up.
 - **Sorts documents.** Drop in a PDF, scan or photo, and it detects the category, sender, date, amount and tags. You can correct any result.
+- **Searches the full text** of every document. "Zurich" also finds Zürich, words can be in any order, and "quotes" find an exact phrase. Each result shows the matching line.
+- **Reads scans**, including pages scanned sideways and PDFs that mix text with scanned pages.
 - **Reads Swiss QR-bills** from photos and PDFs, so the IBAN, amount and reference come from the QR code. A printed total that differs puts the invoice on hold.
 - **Imports scans by itself.** Let your scanner save to a folder, and new PDFs, JPEGs and PNGs are filed within seconds.
 - **Matches documents to payments** by QR reference, or by amount and date.
@@ -101,7 +103,8 @@ CI also compiles and tests the COBOL programs, runs the storage tests against Po
 - A stack of invoices scanned into one PDF is stored as one document. Set the scanner to save one file per document.
 - Zefix lists registered companies only. A small business can be genuine without appearing there, so a missing entry is shown as a note and does not block the invoice.
 - A passed check means the data is consistent. It does not prove that an invoice is genuine.
-- Text recognition has not been tested on real scans yet.
+- Text recognition has not been tested on real scans yet. It reads up to 10 scanned pages of a document and stops after 90 seconds.
+- Correcting the amount or date of a document updates its payment match, but does not repeat the invoice check.
 - Classification uses keywords, so unusual letters may land in the wrong category.
 - The dashboard total adds up balances without converting currencies. The tax export keeps them separate.
 - Bank alert emails can be read from `.eml` files, but there is no live mailbox connection.

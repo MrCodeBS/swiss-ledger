@@ -21,7 +21,7 @@ function buildMinimalFlatePdf(lines: string[]): Buffer {
     return Buffer.concat([header, compressed, footer]);
 }
 
-test('extracts compressed FlateDecode PDF tax letter and auto-classifies with tags', () => {
+test('extracts compressed FlateDecode PDF tax letter and auto-classifies with tags', async () => {
     const pdf = buildMinimalFlatePdf([
         'Steueramt der Stadt Zuerich',
         'Datum: 15.11.2026',
@@ -29,7 +29,7 @@ test('extracts compressed FlateDecode PDF tax letter and auto-classifies with ta
         'Bitte einreichen - Frist 31.03.2027',
     ]);
 
-    const extracted = extractTextFromFile(pdf, 'brief-001.pdf');
+    const extracted = await extractTextFromFile(pdf, 'brief-001.pdf');
     assert.match(extracted, /Steueramt/);
     assert.match(extracted, /Steuererklaerung 2026/);
 

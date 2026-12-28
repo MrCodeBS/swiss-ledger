@@ -5,11 +5,13 @@ import { type AuditEntry, nextAuditEntry } from '../audit/audit-log.ts';
 import type { DmsDocStatus, DmsDocType, DmsDocument, DmsTransactionLink } from '../dms/vault.ts';
 import type { ExtractedInvoice, InvoiceDecision, RegisterStatus, TriageReason, UncheckedField } from '../domain/invoice-triage.ts';
 import type { BankId, Currency, NormalizedTransaction, ParsedStatement } from '../domain/types.ts';
+import { filterDocuments, findSnippet, foldForSearch, parseSearchTerms, toStoredText } from './document-search.ts';
 import type { InsurancePolicy, PolicyKind, PremiumPeriod } from '../insurance/policy.ts';
 import type {
     DocumentInsertResult,
     DocumentMetadataPatch,
     DocumentSearchOptions,
+    DocumentSearchResult,
     RepositoryAuditEntry,
     StatementUpsertResult,
     StoredAccount,
@@ -76,6 +78,12 @@ CREATE TABLE IF NOT EXISTS documents (
     original_path TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'A',
     excerpt TEXT
+);
+
+CREATE TABLE IF NOT EXISTS document_texts (
+    doc_asn INTEGER PRIMARY KEY,
+    full_text TEXT NOT NULL,
+    search_text TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS document_transaction_links (
@@ -407,52 +415,46 @@ export class SqliteVaultRepository implements VaultRepository {
         return { insertedCount, duplicatesSkipped, documents: resultingDocs };
     }
 
-    async searchDocuments(
-        query: string,
-        options: DocumentSearchOptions = {},
-    ): Promise<{ documents: DmsDocument[]; totalMinor: bigint }> {
+    async searchDocuments(query: string, options: DocumentSearchOptions = {}): Promise<DocumentSearchResult> {
         const db = this.conn();
         const rows = db.prepare('SELECT * FROM documents ORDER BY asn ASC').all() as DocRow[];
-        const all = rows.map(rowToDmsDoc);
-        const qUpper = query.trim().toUpperCase();
-        const catUpper = (options.category ?? '').trim().toUpperCase();
+        const terms = parseSearchTerms(query);
 
-        let documents = all.filter((doc) => {
-            if (catUpper && catUpper !== 'ALL' && doc.docType.toUpperCase() !== catUpper) {
-                return false;
-            }
-            if (!qUpper || qUpper === '*') {
-                return true;
-            }
-            const compact = doc.date.replaceAll('-', '');
-            const haystack = [
-                doc.correspondent,
-                doc.docType,
-                doc.tags.join(','),
-                doc.qrrReference ?? '',
-                doc.iban ?? '',
-                doc.date,
-                compact,
-                doc.excerpt ?? '',
-            ]
-                .join(' ')
-                .toUpperCase();
-            return haystack.includes(qUpper);
-        });
+        const findText = db.prepare('SELECT doc_asn FROM document_texts WHERE instr(search_text, ?) > 0');
+        const textHits = new Map(
+            terms.map((term) => [term, new Set((findText.all(term) as Array<{ doc_asn: number }>).map((r) => r.doc_asn))]),
+        );
+        const found = filterDocuments(rows.map(rowToDmsDoc), terms, textHits, options);
 
-        const sort = options.sort ?? 'newest';
-        documents = [...documents].sort((a, b) => {
-            if (sort === 'sender') return a.correspondent.localeCompare(b.correspondent);
-            if (sort === 'category') return a.docType.localeCompare(b.docType) || b.date.localeCompare(a.date);
-            if (sort === 'amount') return b.amountMinor > a.amountMinor ? 1 : b.amountMinor < a.amountMinor ? -1 : 0;
-            return b.date.localeCompare(a.date) || b.asn - a.asn;
-        });
-
-        let totalMinor = 0n;
-        for (const doc of documents) {
-            totalMinor += doc.amountMinor;
+        const snippets = new Map<number, string>();
+        for (const { asn } of found.documents) {
+            const matching = terms.filter((term) => textHits.get(term)?.has(asn));
+            const text = matching.length > 0 ? await this.getDocumentText(asn) : null;
+            const snippet = text && findSnippet(text, matching);
+            if (snippet) snippets.set(asn, snippet);
         }
-        return { documents, totalMinor };
+        return { ...found, snippets };
+    }
+
+    async saveDocumentText(asn: number, text: string): Promise<void> {
+        const stored = toStoredText(text);
+        this.conn()
+            .prepare('INSERT OR REPLACE INTO document_texts (doc_asn, full_text, search_text) VALUES (?, ?, ?)')
+            .run(asn, stored, foldForSearch(stored));
+    }
+
+    async getDocumentText(asn: number): Promise<string | null> {
+        const row = this.conn().prepare('SELECT full_text FROM document_texts WHERE doc_asn = ?').get(asn) as
+            | { full_text: string }
+            | undefined;
+        return row?.full_text ?? null;
+    }
+
+    async listDocumentsWithoutText(): Promise<DmsDocument[]> {
+        const rows = this.conn()
+            .prepare('SELECT * FROM documents WHERE asn NOT IN (SELECT doc_asn FROM document_texts) ORDER BY asn DESC')
+            .all() as DocRow[];
+        return rows.map(rowToDmsDoc);
     }
 
     async updateDocumentMetadata(asn: number, patch: DocumentMetadataPatch): Promise<DmsDocument | null> {
@@ -467,8 +469,18 @@ export class SqliteVaultRepository implements VaultRepository {
         const nextPath = patch.storagePath ?? existing.storagePath;
 
         db.prepare(
-            'UPDATE documents SET doc_type = ?, correspondent = ?, tags_json = ?, storage_path = ? WHERE asn = ?',
-        ).run(nextType, nextSender, JSON.stringify(nextTags), nextPath, asn);
+            `UPDATE documents SET doc_type = ?, correspondent = ?, tags_json = ?, storage_path = ?,
+                doc_date = ?, currency = ?, amount_minor = ? WHERE asn = ?`,
+        ).run(
+            nextType,
+            nextSender,
+            JSON.stringify(nextTags),
+            nextPath,
+            patch.date ?? existing.date,
+            patch.currency ?? existing.currency,
+            (patch.amountMinor ?? existing.amountMinor).toString(),
+            asn,
+        );
 
         return this.getDocumentByAsn(asn);
     }
@@ -504,6 +516,10 @@ export class SqliteVaultRepository implements VaultRepository {
         for (const link of links) {
             stmt.run(link.asn, link.transaction.bankId, link.txRef, link.strategy, link.confidence);
         }
+    }
+
+    async removeLinks(asn: number): Promise<void> {
+        this.conn().prepare('DELETE FROM document_transaction_links WHERE doc_asn = ?').run(asn);
     }
 
     async listLinks(): Promise<StoredLink[]> {

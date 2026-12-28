@@ -48,7 +48,7 @@ function statusWithHost(base: string, host: string): Promise<number | undefined>
 test('with a password, nothing but the login page is reachable before signing in', async () => {
     await withApp(PASSWORD, async (base) => {
         const blocked: Array<[string, string]> = [
-            ['GET', '/api/overview'], ['GET', '/api/dms/search'], ['GET', '/api/documents/1/file'], ['PATCH', '/api/documents/1'],
+            ['GET', '/api/overview'], ['GET', '/api/dms/search'], ['GET', '/api/documents/1/file'], ['GET', '/api/documents/1/text'], ['PATCH', '/api/documents/1'],
             ['GET', '/api/export/tax-year/2026'], ['POST', '/api/upload/document'], ['POST', '/api/upload/statement'],
             ['POST', '/api/triage/INV-001'], ['GET', '/api/insurance'], ['POST', '/api/insurance'],
         ];

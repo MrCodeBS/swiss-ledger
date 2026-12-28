@@ -1,7 +1,8 @@
-import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { execFile } from 'node:child_process';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { extname, join } from 'node:path';
+import { promisify } from 'node:util';
 import { inflateSync } from 'node:zlib';
 
 function unescapePdfLiteral(raw: string): string {
@@ -176,66 +177,90 @@ export function looksReadable(text: string): boolean {
 }
 
 /** Returns stdout, or '' when the tool is missing, fails or times out. */
-function runTool(command: string, args: readonly string[], timeout: number): string {
-    const res = spawnSync(command, args, { encoding: 'utf8', timeout, maxBuffer: 8 * 1024 * 1024 });
-    return res.error === undefined && res.status === 0 ? res.stdout.trim() : '';
-}
+export type RunTool = (command: string, args: readonly string[], timeout: number) => Promise<string>;
 
-function ocrImage(imagePath: string): string {
-    return runTool('tesseract', [imagePath, 'stdout', '-l', 'deu+eng+fra+ita'], 15_000);
-}
-
-const MAX_OCR_PAGES = 3;
-
-function tryExternalPdfOrOcr(rawBytes: Buffer, ext: string): string {
-    const workDir = mkdtempSync(join(tmpdir(), 'sg-extract-'));
+const execute = promisify(execFile);
+const runTool: RunTool = async (command, args, timeout) => {
     try {
-        const filePath = join(workDir, `input${ext}`);
-        writeFileSync(filePath, rawBytes);
-
-        if (ext !== '.pdf') {
-            return ocrImage(filePath);
-        }
-
-        const text = runTool('pdftotext', ['-enc', 'UTF-8', '-layout', filePath, '-'], 8000);
-        if (looksReadable(text)) {
-            return text;
-        }
-
-        // Scanned PDF without a text layer: render the first pages and OCR them.
-        runTool('pdftoppm', ['-r', '200', '-gray', '-png', '-l', String(MAX_OCR_PAGES), filePath, join(workDir, 'page')], 15_000);
-        return readdirSync(workDir)
-            .filter((name) => name.startsWith('page') && name.endsWith('.png'))
-            .sort()
-            .map((name) => ocrImage(join(workDir, name)))
-            .filter(Boolean)
-            .join('\n');
-    } finally {
-        rmSync(workDir, { recursive: true, force: true });
+        return (await execute(command, args, { encoding: 'utf8', timeout, maxBuffer: 8 * 1024 * 1024 })).stdout;
+    } catch {
+        return '';
     }
+};
+
+const MAX_OCR_PAGES = 10;
+const OCR_TIME_LIMIT_MS = 90_000;
+/** Longest side of a rendered page, about 300 dpi for A4. */
+const OCR_PAGE_PIXELS = 3500;
+/** A scanned page can still carry a page number or a stamp as real text. */
+const MIN_PAGE_CHARS = 20;
+
+// One scan at a time: text recognition needs a lot of memory on a small computer.
+let lastOcr: Promise<unknown> = Promise.resolve();
+function oneAtATime<T>(job: () => Promise<T>): Promise<T> {
+    const result = lastOcr.then(job);
+    lastOcr = result.catch(() => {});
+    return result;
+}
+
+/** Mode 1 also detects pages that were scanned sideways or upside down. */
+async function ocrImage(imagePath: string, timeout: number, run: RunTool): Promise<string> {
+    return (await run('tesseract', [imagePath, 'stdout', '-l', 'deu+eng+fra+ita', '--psm', '1'], timeout)).trim();
+}
+
+function isScannedPage(pageText: string): boolean {
+    return pageText.replace(/\s/g, '').length < MIN_PAGE_CHARS || !looksReadable(pageText);
+}
+
+async function readPdf(pdfPath: string, nativeText: string, workDir: string, run: RunTool): Promise<string> {
+    // pdftotext ends every page with a form feed.
+    const pages = (await run('pdftotext', ['-enc', 'UTF-8', '-layout', pdfPath, '-'], 8000)).split('\f').slice(0, -1);
+    const scanned = pages.flatMap((text, i) => (isScannedPage(text) ? [i] : [])).slice(0, MAX_OCR_PAGES);
+
+    const recognised = new Map<number, string>();
+    if (scanned.length > 0) {
+        await oneAtATime(async () => {
+            const deadline = Date.now() + OCR_TIME_LIMIT_MS;
+            for (const i of scanned) {
+                const target = join(workDir, `page-${i + 1}`);
+                const pageArgs = ['-f', `${i + 1}`, '-l', `${i + 1}`, '-singlefile'];
+                await run('pdftoppm', [...pageArgs, '-scale-to', `${OCR_PAGE_PIXELS}`, '-gray', '-png', pdfPath, target], 15_000);
+                const timeout = deadline - Date.now();
+                if (timeout <= 0) break;
+                if (existsSync(`${target}.png`)) recognised.set(i, await ocrImage(`${target}.png`, timeout, run));
+                rmSync(`${target}.png`, { force: true });
+            }
+        });
+    }
+
+    if (looksReadable(nativeText)) return [nativeText, ...recognised.values()].filter(Boolean).join('\n');
+    return pages
+        .map((text, i) => recognised.get(i) || (looksReadable(text) ? text.trim() : ''))
+        .filter(Boolean)
+        .join('\n');
 }
 
 /**
  * Extracts readable text from .txt/.eml/.spc/.md/.csv directly, and from .pdf
  * natively (including FlateDecode streams). Uses pdftotext, pdftoppm and
- * tesseract from PATH when the PDF text is unreadable or the file is a scan.
+ * tesseract from PATH for unreadable PDF text, scanned pages and photos.
  */
-export function extractTextFromFile(rawBytes: Buffer, filename: string): string {
+export async function extractTextFromFile(rawBytes: Buffer, filename: string, run: RunTool = runTool): Promise<string> {
     const ext = extname(filename).toLowerCase();
     if (ext === '.txt' || ext === '.eml' || ext === '.spc' || ext === '.md' || ext === '.csv') {
         return rawBytes.toString('utf8').replaceAll('\r\n', '\n').trim();
     }
+    if (!['.pdf', '.png', '.jpg', '.jpeg', '.tif', '.tiff'].includes(ext)) return '';
 
-    if (ext === '.pdf') {
-        const nativeText = extractTextFromPdfBuffer(rawBytes);
-        return looksReadable(nativeText) ? nativeText : tryExternalPdfOrOcr(rawBytes, ext);
+    const workDir = mkdtempSync(join(tmpdir(), 'sg-extract-'));
+    try {
+        const filePath = join(workDir, `input${ext}`);
+        writeFileSync(filePath, rawBytes);
+        if (ext === '.pdf') return await readPdf(filePath, extractTextFromPdfBuffer(rawBytes), workDir, run);
+        return await oneAtATime(() => ocrImage(filePath, 45_000, run));
+    } finally {
+        rmSync(workDir, { recursive: true, force: true });
     }
-
-    if (ext === '.png' || ext === '.jpg' || ext === '.jpeg' || ext === '.tif' || ext === '.tiff') {
-        return tryExternalPdfOrOcr(rawBytes, ext);
-    }
-
-    return '';
 }
 
 export function findEmbeddedQrBillPayload(text: string): string | null {

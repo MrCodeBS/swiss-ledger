@@ -1,0 +1,3 @@
+# Tests compare checksums and fixed-length records, so line endings must not change.
+fixtures/** -text
+services/cobol-ledger/test/** -text
