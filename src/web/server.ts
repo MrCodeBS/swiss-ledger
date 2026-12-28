@@ -16,6 +16,7 @@ import { formatMinor, formatSwissMinor, parseDecimalToMinor } from '../domain/mo
 import { buildTaxYearExport, listExportYears } from '../export/tax-year.ts';
 import { normalizeIban } from '../domain/swiss-validators.ts';
 import type { BankId, Currency } from '../domain/types.ts';
+import { createAuth, isLoopbackHost } from './auth.ts';
 
 export interface SinghGlobalServerOptions {
     importsDir?: string;
@@ -28,6 +29,8 @@ export interface SinghGlobalServerOptions {
     seedFixtures?: boolean;
     /** Looks up vendors by UID. Without it, nothing leaves this computer. */
     companyRegister?: CompanyRegister;
+    /** Required to use the app from other devices. */
+    password?: string;
 }
 
 const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
@@ -45,6 +48,8 @@ function sendFile(res: ServerResponse, fullPath: string, contentType: string, in
     const data = readFileSync(fullPath);
     const headers: Record<string, string> = { 'Content-Type': contentType };
     if (inlineFilename) {
+        // A document must not stay readable in the browser after signing out.
+        headers['Cache-Control'] = 'no-store';
         headers['Content-Disposition'] = `inline; filename="${inlineFilename}"`;
     }
     res.writeHead(200, headers);
@@ -164,11 +169,22 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
         return initPromise;
     }
 
+    const auth = createAuth({
+        password: options.password,
+        loginPagePath: join(rootDir, 'public', 'login.html'),
+        onEvent: async (action) => {
+            await ensureReady();
+            await repo.recordAudit({ actorType: 'user', action, entityType: 'session' });
+        },
+    });
+
     const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
         try {
             const url = new URL(req.url ?? '/', 'http://127.0.0.1');
             const pathname = url.pathname;
             const method = req.method ?? 'GET';
+
+            if (!(await auth.allow(req, res, pathname))) return;
 
             if (pathname === '/health') {
                 sendJson(res, 200, { status: 'ok', brand: 'SINGH GLOBAL' });
@@ -222,6 +238,7 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
 
                 sendJson(res, 200, {
                     brand: 'SINGH GLOBAL',
+                    signedIn: options.password !== undefined,
                     totalLiquiditySwiss: formatSwissMinor(totalLiquidityMinor),
                     exportYears: await listExportYears(repo),
                     categoryCounts,
@@ -576,7 +593,13 @@ function serializeDocument(d: DmsDocument) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
     const port = Number(process.env.PORT ?? 3000);
     const host = process.env.HOST ?? '127.0.0.1';
+    const password = process.env.APP_PASSWORD || undefined;
+    if (!password && !isLoopbackHost(host)) {
+        console.error(`Not started: HOST=${host} makes the app reachable from other devices, so set APP_PASSWORD first.`);
+        process.exit(1);
+    }
     const server = createSinghGlobalServer({
+        password,
         companyRegister: process.env.ZEFIX_CHECK === 'off' ? undefined : new ZefixRegister(),
     });
     server.listen(port, host, () => {

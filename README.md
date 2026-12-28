@@ -47,11 +47,12 @@ The TypeScript app runs directly on Node.js without a framework. Six small COBOL
 - **One source for classification rules.** The COBOL rule table is generated from TypeScript. CI checks that both return the same category and tags for every keyword.
 - **Safe to import twice.** Statements and documents are identified by SHA-256, and entries by bank reference, with a computed fallback for banks that leave it out.
 - **Only one thing leaves your computer.** The Zefix check sends the company number, and nothing else from the invoice, to the federal open data service at `lindas.admin.ch`. Set `ZEFIX_CHECK=off` to stop it. If the service is down, the other checks still run.
+- **No password, no network access.** The app refuses to start on a network address without a password. Sessions last 12 hours, login pauses for a minute after 10 wrong passwords, and requests from other websites are rejected.
 - **Uploaded text is not trusted.** PDF decompression is capped, and text that a spreadsheet would run as a formula is neutralised in exports.
 
 ## Run it with your own data
 
-> **There is no login.** Anyone who can reach the app can read and change everything. `npm run web` listens only on your own computer. Docker opens port 3000 to your network, so use it only on a network you trust, and never put it on the internet.
+> **Keep it off the internet.** On your own computer the app needs no password and answers only to that computer. From other devices it needs one. The connection is not encrypted, so use it only on a network you trust, or through a VPN such as WireGuard or Tailscale.
 
 On your computer, with SQLite:
 
@@ -61,7 +62,13 @@ BANK_IMPORTS_DIR=./bank-imports DMS_INBOX_DIR=./inbox npm run web
 
 The folders can be empty or missing. If you leave these settings out, the first start loads the sample data. You can then upload statements and documents in the browser. Reading scans also needs `poppler-utils` and `tesseract-ocr`.
 
-With Docker, which adds PostgreSQL, the COBOL programs and text recognition:
+With Docker, which adds PostgreSQL, the COBOL programs and text recognition, first create a file named `.env` with a password of at least 12 characters:
+
+```
+APP_PASSWORD='choose-a-long-password'
+```
+
+Then start it:
 
 ```bash
 docker compose up -d --build
@@ -79,6 +86,7 @@ CI also compiles and tests the COBOL programs, runs the storage tests against Po
 
 ## Known limits
 
+- There is one password for everyone, without separate users or roles.
 - QR codes are read from `.spc` files and embedded text, not yet from images or PDF pages.
 - Zefix lists registered companies only. A small business can be genuine without appearing there, so a missing entry is shown as a note and does not block the invoice.
 - A passed check means the data is consistent. It does not prove that an invoice is genuine.
@@ -91,7 +99,7 @@ CI also compiles and tests the COBOL programs, runs the storage tests against Po
 ## Next steps
 
 - Read QR codes from images and PDF pages
-- Login and separate users
+- Separate users and encrypted connections (HTTPS)
 - Live mailbox import
 - Review queue for uncertain matches
 

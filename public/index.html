@@ -29,6 +29,9 @@
             </div>
             <div class="masthead-controls" style="gap: 10px;">
                 <button type="button" class="btn btn-primary" id="open-upload-btn" command="show-modal" commandfor="upload-dialog">Upload</button>
+                <form method="post" action="/logout" class="hidden" id="logout-form">
+                    <button type="submit" class="btn">Sign out</button>
+                </form>
                 <div class="seg-group" role="group" aria-label="Theme">
                     <button type="button" class="seg-btn active" aria-pressed="true" data-theme-pick="swiss">Swiss</button>
                     <button type="button" class="seg-btn" aria-pressed="false" data-theme-pick="swiss-dark">Dark</button>
@@ -272,6 +275,12 @@
     <script>
         const DARK_THEMES = { 'swiss-dark': true, 'blue-dark': true, 'classic': true };
 
+        async function api(url, options) {
+            const res = await fetch(url, options);
+            if (res.status === 401) window.location.assign('/login');
+            return res;
+        }
+
         const CATEGORY_LABELS = {
             ALL: 'All',
             INVOICE: 'Invoice',
@@ -451,7 +460,7 @@
             for (const file of Array.from(fileList)) {
                 try {
                     const contentBase64 = await readFileBase64(file);
-                    const res = await fetch('/api/upload/document', {
+                    const res = await api('/api/upload/document', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({ filename: file.name, contentBase64 }),
@@ -516,7 +525,7 @@
                 const contentBase64 = await readFileBase64(file);
                 if (uploadMode === 'statement') {
                     const bankId = document.getElementById('upload-bank').value;
-                    const res = await fetch('/api/upload/statement', {
+                    const res = await api('/api/upload/statement', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({ bankId, filename: file.name, contentBase64 }),
@@ -535,7 +544,7 @@
                         currency: document.getElementById('doc-currency').value,
                         tags: document.getElementById('doc-tags').value,
                     };
-                    const res = await fetch('/api/upload/document', {
+                    const res = await api('/api/upload/document', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify(payload),
@@ -612,14 +621,14 @@
                 category: activeCategory,
                 sort: activeSort,
             });
-            const res = await fetch(`/api/dms/search?${params.toString()}`);
+            const res = await api(`/api/dms/search?${params.toString()}`);
             const data = await res.json();
             renderCategoryStrip(data.categoryCounts);
             renderDocs(data.documents, data.totalSwiss || data.totalFormatted);
         }
 
         async function updateTriage(invoiceId, decision) {
-            const res = await fetch(`/api/triage/${encodeURIComponent(invoiceId)}`, {
+            const res = await api(`/api/triage/${encodeURIComponent(invoiceId)}`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ decision }),
@@ -630,9 +639,10 @@
         }
 
         async function loadOverview() {
-            const res = await fetch('/api/overview');
+            const res = await api('/api/overview');
             const data = await res.json();
 
+            document.getElementById('logout-form').classList.toggle('hidden', !data.signedIn);
             document.getElementById('kpi-liquidity').textContent = `CHF ${data.totalLiquiditySwiss}`;
             document.getElementById('kpi-accounts-note').textContent =
                 `${data.accounts.length} accounts`;

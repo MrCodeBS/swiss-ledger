@@ -11,6 +11,8 @@ WorkingDirectory=/opt/singhglobal
 Environment=NODE_ENV=production
 Environment=HOST=0.0.0.0
 Environment=PORT=3000
+# Contains APP_PASSWORD=... and is readable by root only.
+EnvironmentFile=/etc/singhglobal.env
 # Your own files instead of the sample data. Read once, on the first start.
 Environment=BANK_IMPORTS_DIR=/opt/singhglobal/bank-imports
 Environment=DMS_INBOX_DIR=/opt/singhglobal/inbox

@@ -85,6 +85,7 @@ jobs:
     env:
       COMPOSE_FILE: docker-compose.yml:docker-compose.raspi.yml
       ZEFIX_CHECK: "off"
+      APP_PASSWORD: ci-only-test-password
     steps:
       - uses: actions/checkout@v4
 
