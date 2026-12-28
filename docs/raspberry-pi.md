@@ -40,17 +40,19 @@ It starts again by itself after a reboot.
 [Tailscale](https://tailscale.com) builds an encrypted connection between your own devices, on any Wi-Fi or mobile network. The free plan is for private use only.
 
 1. Create an account. Turn on two-step login for the Google, Microsoft or other account you sign in with, because whoever controls it can add devices.
-2. In the [admin console](https://login.tailscale.com/admin/dns), turn on MagicDNS and HTTPS certificates. The name of your Pi then appears in a public list of certificates, so do not put your own name or company in it.
+2. In the [admin console](https://login.tailscale.com/admin/dns), turn on MagicDNS and HTTPS certificates. The name of your Pi then appears in a public list of certificates, so do not put your own name or company in it. `--hostname` in the next step sets it.
 3. Install Tailscale on the Pi and make the app available to your devices:
 
    ```bash
    curl -fsSL https://tailscale.com/install.sh | sh
-   sudo tailscale up
+   sudo tailscale up --hostname=pi
    sudo tailscale serve --bg 3000
    tailscale serve status
    ```
 
    The last command prints your address, for example `https://pi.example.ts.net`. This setting survives a reboot. Do not use `tailscale funnel`, which opens the app to the whole internet.
+
+   Offices and guest networks often stop devices from seeing each other, so SSH to the Pi times out. Then connect a screen and keyboard to the Pi for this step. Add `--qr` to `tailscale up` to sign in with your phone. Afterwards SSH works through Tailscale.
 
 4. Install Tailscale on your phone and computer, sign in with the same account and open that address.
 5. In the [list of machines](https://login.tailscale.com/admin/machines), remove devices you do not know and turn off key expiry for the Pi. Otherwise it disconnects after some months.
@@ -133,14 +135,47 @@ Your data is kept in two Docker volumes: `pgdata` for the database and `vault` f
 
 ## Back up
 
-Memory cards fail, so keep a copy on another device. Run this in the project folder:
+The app saves everything to the `backups` folder every night and keeps the last 30 nights. Memory cards fail, so put that folder on a USB stick:
+
+1. Plug in the stick and find its name, for example `sda1`, and its UUID:
+
+   ```bash
+   lsblk -o NAME,SIZE,FSTYPE,UUID
+   ```
+
+2. Connect it at every start. Replace `YOUR-UUID`, and `exfat` if the list shows another type:
+
+   ```bash
+   sudo mkdir -p /mnt/backup
+   echo 'UUID=YOUR-UUID /mnt/backup exfat defaults,nofail,umask=077 0 0' | sudo tee -a /etc/fstab
+   sudo systemctl daemon-reload
+   sudo mount /mnt/backup
+   ```
+
+   For a stick with `ext4`, leave out `,umask=077`.
+
+3. Tell the app and restart it:
+
+   ```bash
+   echo 'BACKUP_FOLDER=/mnt/backup' >> .env
+   docker compose -f docker-compose.yml -f docker-compose.raspi.yml up -d
+   ```
+
+4. Open the app and choose **Back Up Now** under Documents. If it says the backup is on the same disk, the stick is not connected.
+
+The stick is not encrypted and holds all your documents, so keep it somewhere safe. A fire or theft can take both, so copy it to another place from time to time.
+
+### Restore
+
+Use `latest`, or a date such as `2026-12-28`:
 
 ```bash
-docker compose exec -T postgres pg_dump -U singhglobal singhglobal > backup-database.sql
-docker compose cp app:/app/vault ./backup-documents
+docker compose -f docker-compose.yml -f docker-compose.raspi.yml stop app
+docker compose -f docker-compose.yml -f docker-compose.raspi.yml run --rm app node src/cli/restore.ts latest --yes
+docker compose -f docker-compose.yml -f docker-compose.raspi.yml up -d
 ```
 
-Then copy both to another device. They contain your financial data, so store them somewhere safe.
+The database from before is kept under another name. On a new Pi, first install the app as described above and start it once.
 
 ## Install without Docker
 
@@ -164,4 +199,4 @@ sudo systemctl enable --now singhglobal
 
 Then [connect your devices](#connect-your-devices).
 
-Back up the `data` and `vault` folders while the service is stopped.
+For a nightly backup, add `BACKUP_DIR=/mnt/backup` to `/etc/singhglobal.env` and give the service's user write access to that folder.

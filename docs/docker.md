@@ -26,15 +26,17 @@ Your data stays in the Docker volume `data`. **`docker compose down -v` deletes 
 
 ## Back up
 
-Stop the app first, so that the database is complete:
+The app saves everything to the `backups` folder every night and keeps the last 30 nights. Set `BACKUP_FOLDER` in `.env` to another disk, such as a USB stick, because a copy on the same disk is lost with it. The app shows when the last backup was made and whether it worked. Backups are not encrypted, so store them somewhere safe.
+
+To restore the latest one, or use a date such as `2026-12-28` instead of `latest`:
 
 ```bash
-docker compose stop
-docker compose cp app:/data ./backup
-docker compose start
+docker compose stop app
+docker compose run --rm app node src/cli/restore.ts latest --yes
+docker compose up -d
 ```
 
-The copy contains your financial data, so store it somewhere safe.
+The database from before is kept next to the restored one.
 
 ## Move from the other Docker setup
 
