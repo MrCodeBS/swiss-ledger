@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="swiss">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <script>
+        try { document.documentElement.setAttribute('data-theme', localStorage.getItem('sg-theme') || 'swiss'); } catch (_) {}
+    </script>
+    <title>Sign in — Singh Global</title>
+    <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+    <main class="login">
+        <div class="brand-block">
+            <img class="brand-mark" src="/assets/singh-global-logo.png" alt="" />
+            <h1 class="page-title">Sign in</h1>
+        </div>
+        <form method="post" action="/login" class="login-form">
+            <div class="field">
+                <label for="password">Password</label>
+                <input type="password" id="password" name="password" autocomplete="current-password" required autofocus aria-describedby="login-message" />
+            </div>
+            <div class="login-message" id="login-message" role="alert"><!--MESSAGE--></div>
+            <button type="submit" class="btn btn-primary">Sign in</button>
+        </form>
+    </main>
+</body>
+</html>

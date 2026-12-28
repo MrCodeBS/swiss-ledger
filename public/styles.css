@@ -739,6 +739,33 @@ dialog::backdrop {
     padding: 5px 10px;
 }
 
+.login {
+    max-width: 360px;
+    margin: 15vh auto 0;
+    padding: 0 20px;
+}
+
+.login-form {
+    display: grid;
+    gap: 14px;
+    margin-top: 28px;
+}
+
+.login-form .btn {
+    padding: 10px 12px;
+}
+
+.login-form input:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+}
+
+.login-message {
+    min-height: 1.4em;
+    font-size: 0.85rem;
+    color: var(--accent);
+}
+
 .check-note small {
     display: block;
     margin-top: 2px;

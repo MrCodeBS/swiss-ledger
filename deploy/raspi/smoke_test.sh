@@ -2,6 +2,7 @@
 # Uploads an invoice to a fresh, empty setup, replaces the app container, and
 # checks that the invoice is still there. For CI; it adds a test document.
 set -euo pipefail
+: "${APP_PASSWORD:?}"
 
 BASE="${BASE:-http://127.0.0.1:3000}"
 WORK="$(mktemp -d)"
@@ -16,16 +17,26 @@ Rechnungsbetrag CHF 108.10
 IBAN CH93 0076 2011 6238 5295 7
 TXT
 
+login() {
+    curl -fsS -o /dev/null -c "$WORK/cookies" --data-urlencode "password=$APP_PASSWORD" "$BASE/login"
+}
+
+echo "Checking that the data needs a password..."
+CODE="$(curl -s -o /dev/null -w '%{http_code}' "$BASE/api/overview")"
+[ "$CODE" = 401 ] || { echo "FAIL: expected 401 without a password, got $CODE" >&2; exit 1; }
+login
+
 echo "Uploading a test invoice..."
 printf '{"filename":"invoice.txt","contentBase64":"%s"}' "$(base64 -w0 "$WORK/invoice.txt")" > "$WORK/body.json"
-curl -fsS -H 'Content-Type: application/json' --data-binary "@$WORK/body.json" "$BASE/api/upload/document" > "$WORK/upload.json"
+curl -fsS -b "$WORK/cookies" -H 'Content-Type: application/json' --data-binary "@$WORK/body.json" "$BASE/api/upload/document" > "$WORK/upload.json"
 cat "$WORK/upload.json"; echo
 grep -q '"asn":1,' "$WORK/upload.json" || { echo "FAIL: expected the first document in an empty archive" >&2; exit 1; }
 grep -q '"decision":"PAY"' "$WORK/upload.json" || { echo "FAIL: the invoice check did not approve the invoice" >&2; exit 1; }
 
 echo "Replacing the app container..."
 docker compose up -d --force-recreate --no-deps --wait --wait-timeout 120 app
-curl -fsS "$BASE/api/documents/1/file" > "$WORK/after.txt"
+login
+curl -fsS -b "$WORK/cookies" "$BASE/api/documents/1/file" > "$WORK/after.txt"
 cmp "$WORK/invoice.txt" "$WORK/after.txt" || { echo "FAIL: the document changed or was lost" >&2; exit 1; }
 
 echo "OK: the document survived"

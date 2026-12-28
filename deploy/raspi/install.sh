@@ -39,5 +39,6 @@ COBOL_BIN_DIR="$COBOL_DIR/bin" npm --prefix "$REPO_DIR" test
 echo ""
 echo "Build complete. To run as a systemd service:"
 echo "  1. Edit paths/user in deploy/raspi/singhglobal.service if not using user 'pi' and /opt/singhglobal"
-echo "  2. sudo cp deploy/raspi/singhglobal.service /etc/systemd/system/singhglobal.service"
-echo "  3. sudo systemctl daemon-reload && sudo systemctl enable --now singhglobal"
+echo "  2. Create /etc/singhglobal.env with APP_PASSWORD=..., see docs/raspberry-pi.md"
+echo "  3. sudo cp deploy/raspi/singhglobal.service /etc/systemd/system/singhglobal.service"
+echo "  4. sudo systemctl daemon-reload && sudo systemctl enable --now singhglobal"

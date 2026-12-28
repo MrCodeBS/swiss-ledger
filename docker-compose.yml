@@ -32,6 +32,7 @@ services:
       PORT: 3000
       COBOL_BIN_DIR: /usr/local/bin
       ZEFIX_CHECK: ${ZEFIX_CHECK:-on}
+      APP_PASSWORD: ${APP_PASSWORD:?Set APP_PASSWORD in the .env file, see README}
       DATABASE_URL: postgres://singhglobal:singhglobal@postgres:5432/singhglobal
       DMS_VAULT_DIR: /app/vault
     # Original documents. Without a volume they are lost when the container is replaced.

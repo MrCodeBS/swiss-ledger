@@ -4,7 +4,7 @@ You need a Raspberry Pi 4 or 5 with at least 2 GB of memory and the **64-bit** R
 
 CI starts this Docker setup on a 64-bit ARM server for every change. It has not been measured on a real Raspberry Pi yet, so expect the first build and text recognition to take a while.
 
-> **There is no login.** Everyone on your home network can open the app and see your data. Do not forward port 3000 on your router. To reach it from outside, use a private VPN such as WireGuard or Tailscale.
+> **Keep it off the internet.** The app needs a password, but the connection is not encrypted. Do not forward port 3000 on your router. To reach it from outside, use a private VPN such as WireGuard or Tailscale.
 
 ## Install with Docker
 
@@ -17,14 +17,21 @@ CI starts this Docker setup on a 64-bit ARM server for every change. It has not 
    mkdir -p bank-imports/{zkb,ubs,postfinance,raiffeisen,valiant} inbox
    ```
 
-3. Optionally copy `CAMT.053` files into the matching bank folder. The folders are read once, on the first start. After that, upload files in the browser.
-4. Start it:
+3. Create a random password. Save it in your password manager:
+
+   ```bash
+   (umask 077; echo "APP_PASSWORD=$(openssl rand -base64 18)" >> .env)
+   cat .env
+   ```
+
+4. Optionally copy `CAMT.053` files into the matching bank folder. The folders are read once, on the first start. After that, upload files in the browser.
+5. Start it:
 
    ```bash
    docker compose -f docker-compose.yml -f docker-compose.raspi.yml up -d --build
    ```
 
-5. On another device in your network, open `http://<name-of-your-pi>.local:3000`.
+6. On another device in your network, open `http://<name-of-your-pi>.local:3000` and sign in.
 
 It starts again by itself after a reboot.
 
@@ -58,9 +65,11 @@ sudo chown -R "$USER": /opt/singhglobal
 bash /opt/singhglobal/deploy/raspi/install.sh
 ```
 
-The script installs GnuCOBOL and the text recognition tools, compiles the COBOL programs and runs all tests. If your user is not called `pi`, change `User` and `Group` in `deploy/raspi/singhglobal.service`. Then start it as a service:
+The script installs GnuCOBOL and the text recognition tools, compiles the COBOL programs and runs all tests. If your user is not called `pi`, change `User` and `Group` in `deploy/raspi/singhglobal.service`. Then set a password and start it as a service:
 
 ```bash
+echo "APP_PASSWORD=$(openssl rand -base64 18)" | sudo install -m 600 /dev/stdin /etc/singhglobal.env
+sudo cat /etc/singhglobal.env
 sudo cp /opt/singhglobal/deploy/raspi/singhglobal.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now singhglobal
