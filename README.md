@@ -27,7 +27,9 @@ Open the address it prints, usually http://127.0.0.1:3000. The demo uses invente
 - **Matches documents to payments** by QR reference, or by amount and date.
 - **Checks every uploaded invoice**: IBAN, Swiss company number (UID), QR reference, VAT total, dates and duplicates. Problems put the invoice on hold until you approve it, and anything it could not read is listed instead of counted as checked.
 - **Looks up the company in Zefix**, the Swiss commercial register. If the number belongs to a company the invoice doesn't name, the invoice goes on hold.
-- **Exports a tax year** as a ZIP with transactions, balances, original files, SHA-256 checksums, and a list of payments that still have no receipt.
+- **Lists your insurance policies**: what each one covers, the deductible, the premium, the yearly total and the last day to cancel. A policy document fills in the form, and you check it before saving.
+- **Exports a tax year** as a ZIP with transactions, totals per account and currency, balances, original files, SHA-256 checksums, and a list of payments that still have no receipt.
+- **Keeps a history** of every upload, change, invoice decision, export and sign-in, and shows if someone altered it afterwards.
 
 ## How it works
 
@@ -43,7 +45,7 @@ flowchart LR
     Vault --> Export
 ```
 
-The TypeScript app runs directly on Node.js without a framework. Six small COBOL programs handle ledger totals, settlement, invoice checks, the document catalog and classification. The Docker image includes them. Without a COBOL compiler, the app uses its TypeScript versions instead.
+The TypeScript app runs directly on Node.js without a framework. Nine small COBOL programs handle ledger totals, settlement, invoice checks, the document catalog, classification, insurance dates and premiums, the tax-year totals, and the check of the history. The Docker image includes them. Without a COBOL compiler, the app uses its TypeScript versions instead.
 
 ### Design decisions
 
@@ -52,6 +54,7 @@ The TypeScript app runs directly on Node.js without a framework. Six small COBOL
 - **Safe to import twice.** Statements and documents are identified by SHA-256, and entries by bank reference, with a computed fallback for banks that leave it out.
 - **Only one thing leaves your computer.** The Zefix check sends the company number, and nothing else from the invoice, to the federal open data service at `lindas.admin.ch`. Set `ZEFIX_CHECK=off` to stop it. If the service is down, the other checks still run.
 - **No password, no network access.** The app refuses to start on a network address without a password. Sessions last 12 hours, login pauses for a minute after 10 wrong passwords, and requests from other websites are rejected.
+- **A history that shows tampering.** Each entry's SHA-256 checksum includes the one before it, and a COBOL program looks for gaps and wrong checksums. Someone who controls the database could still remove the newest entries or recalculate everything, so the app also shows a checkpoint to keep somewhere else. Everyone shares one password, so the history can't tell people apart.
 - **Uploaded text is not trusted.** PDF decompression is capped, and text that a spreadsheet would run as a formula is neutralised in exports.
 
 ## Run it with your own data
@@ -103,6 +106,7 @@ CI also compiles and tests the COBOL programs, runs the storage tests against Po
 - Classification uses keywords, so unusual letters may land in the wrong category.
 - The dashboard total adds up balances without converting currencies. The tax export keeps them separate.
 - Bank alert emails can be read from `.eml` files, but there is no live mailbox connection.
+- Policy details are read by keyword and have not been tested on real policies. The cancel-by date is worked out from the end date and notice period, so check it against your contract. The app does not send reminders.
 - The tax export records your own data. It is not tax advice.
 
 ## Next steps

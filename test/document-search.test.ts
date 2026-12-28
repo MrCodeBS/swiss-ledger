@@ -142,8 +142,8 @@ test('finds text deep inside a document, and older documents after an update', a
         return { repo, send, stop };
     };
     const search = (q: string) => `/dms/search?q=${encodeURIComponent(q)}`;
+    let app = await start();
     try {
-        let app = await start();
         const letter = `Hausverwaltung Muster AG\nDatum: 01.12.2026\n${'Zeile\n'.repeat(400)}Der Schlüssel liegt beim Hauswart.`;
         const upload = await app.send('POST', '/upload/document', { filename: 'brief.txt', contentBase64: Buffer.from(letter).toString('base64') });
         const { asn } = upload.data.document;
@@ -154,10 +154,16 @@ test('finds text deep inside a document, and older documents after an update', a
         assert.equal((await app.send('GET', `/documents/${asn}/text`)).data.text, letter);
         assert.equal((await app.send('GET', '/documents/999/text')).status, 404);
 
+        const before = (await app.send('GET', search('*'))).data.documents.find((d: { asn: number }) => d.asn === asn);
         const edited = await app.send('PATCH', `/documents/${asn}`, { date: '2027-01-15', amount: '80.50', currency: 'EUR', tags: 'wohnung' });
         const { date, amountFormatted, currency, storagePath, tags } = edited.data.document;
         assert.deepEqual([date, amountFormatted, currency, tags], ['2027-01-15', '80.50', 'EUR', ['wohnung']]);
         assert.match(storagePath, /^2027\/.*2027-01-15_/);
+        const { changes } = (await app.send('GET', '/audit')).data.entries[0].details;
+        assert.deepEqual([changes.date, changes.amount], [
+            [before.date, '2027-01-15'],
+            [`${before.currency} ${before.amountFormatted}`, 'EUR 80.50'],
+        ]);
         assert.equal((await app.send('PATCH', `/documents/${asn}`, { date: '2027-02-30' })).status, 400);
         assert.equal((await app.send('PATCH', `/documents/${asn}`, { amount: 'viel' })).status, 400);
         await app.stop();
@@ -174,8 +180,8 @@ test('finds text deep inside a document, and older documents after an update', a
             if (found === 0) await new Promise((resolve) => setTimeout(resolve, 20));
         }
         assert.equal(found, 1);
-        await app.stop();
     } finally {
+        await app.stop();
         rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
 });

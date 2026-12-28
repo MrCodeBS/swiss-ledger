@@ -1,10 +1,12 @@
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { type AuditEntry, nextAuditEntry } from '../audit/audit-log.ts';
 import type { DmsDocStatus, DmsDocType, DmsDocument, DmsTransactionLink } from '../dms/vault.ts';
 import type { ExtractedInvoice, InvoiceDecision, RegisterStatus, TriageReason, UncheckedField } from '../domain/invoice-triage.ts';
 import type { BankId, Currency, NormalizedTransaction, ParsedStatement } from '../domain/types.ts';
 import { filterDocuments, findSnippet, foldForSearch, parseSearchTerms, toStoredText } from './document-search.ts';
+import type { InsurancePolicy, PolicyKind, PremiumPeriod } from '../insurance/policy.ts';
 import type {
     DocumentInsertResult,
     DocumentMetadataPatch,
@@ -108,15 +110,56 @@ CREATE TABLE IF NOT EXISTS invoice_decisions (
     register_name TEXT
 );
 
-CREATE TABLE IF NOT EXISTS audit_logs (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
+CREATE TABLE IF NOT EXISTS insurance_policies (
+    id TEXT PRIMARY KEY,
+    doc_asn INTEGER,
+    kind TEXT NOT NULL,
+    insurer TEXT NOT NULL,
+    policy_number TEXT,
+    coverage TEXT,
+    currency TEXT NOT NULL,
+    deductible_minor TEXT,
+    premium_minor TEXT,
+    premium_period TEXT,
+    end_date TEXT,
+    cancel_by TEXT
+);
+
+CREATE TABLE IF NOT EXISTS audit_entries (
+    entry_no INTEGER PRIMARY KEY,
+    recorded_at TEXT NOT NULL,
     actor_type TEXT NOT NULL,
     action TEXT NOT NULL,
     entity_type TEXT NOT NULL,
-    metadata_json TEXT NOT NULL,
-    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    details TEXT NOT NULL,
+    hash TEXT NOT NULL
 );
 `;
+
+interface AuditRow {
+    entry_no: number;
+    recorded_at: string;
+    actor_type: string;
+    action: string;
+    entity_type: string;
+    details: string;
+    hash: string;
+}
+
+interface PolicyRow {
+    id: string;
+    doc_asn: number | null;
+    kind: string;
+    insurer: string;
+    policy_number: string | null;
+    coverage: string | null;
+    currency: string;
+    deductible_minor: string | null;
+    premium_minor: string | null;
+    premium_period: string | null;
+    end_date: string | null;
+    cancel_by: string | null;
+}
 
 function buildCanonicalPath(doc: DmsDocument, asn: number): string {
     const compact = doc.date.replaceAll('-', '').slice(0, 8).padEnd(8, '0');
@@ -590,17 +633,74 @@ export class SqliteVaultRepository implements VaultRepository {
         return all.find((x) => x.invoiceId === invoiceId) ?? null;
     }
 
-    async recordAudit(entry: RepositoryAuditEntry): Promise<void> {
-        const db = this.conn();
-        db.prepare(
-            'INSERT INTO audit_logs (actor_type, action, entity_type, metadata_json) VALUES (?, ?, ?, ?)',
-        ).run(entry.actorType, entry.action, entry.entityType, JSON.stringify(entry.metadata ?? {}));
+    async listPolicies(): Promise<InsurancePolicy[]> {
+        const rows = this.conn()
+            .prepare('SELECT * FROM insurance_policies ORDER BY cancel_by IS NULL, cancel_by, insurer, id')
+            .all() as unknown as PolicyRow[];
+        return rows.map((r) => ({
+            id: r.id,
+            docAsn: r.doc_asn,
+            kind: r.kind as PolicyKind,
+            insurer: r.insurer,
+            policyNumber: r.policy_number,
+            coverage: r.coverage,
+            currency: r.currency as Currency,
+            deductibleMinor: r.deductible_minor === null ? null : BigInt(r.deductible_minor),
+            premiumMinor: r.premium_minor === null ? null : BigInt(r.premium_minor),
+            premiumPeriod: r.premium_period as PremiumPeriod | null,
+            endDate: r.end_date,
+            cancelBy: r.cancel_by,
+        }));
     }
 
-    async listAuditCount(): Promise<number> {
+    async savePolicy(p: InsurancePolicy): Promise<void> {
+        this.conn()
+            .prepare(
+                `INSERT OR REPLACE INTO insurance_policies (
+                    id, doc_asn, kind, insurer, policy_number, coverage, currency,
+                    deductible_minor, premium_minor, premium_period, end_date, cancel_by
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            )
+            .run(
+                p.id, p.docAsn, p.kind, p.insurer, p.policyNumber, p.coverage, p.currency,
+                p.deductibleMinor?.toString() ?? null, p.premiumMinor?.toString() ?? null, p.premiumPeriod, p.endDate, p.cancelBy,
+            );
+    }
+
+    async deletePolicy(id: string): Promise<boolean> {
+        return Number(this.conn().prepare('DELETE FROM insurance_policies WHERE id = ?').run(id).changes) > 0;
+    }
+
+    async recordAudit(entry: RepositoryAuditEntry): Promise<void> {
         const db = this.conn();
-        const row = db.prepare('SELECT COUNT(*) AS cnt FROM audit_logs').get() as { cnt: number };
-        return row.cnt;
+        // Locks the database, so two processes cannot both follow the same entry.
+        db.exec('BEGIN IMMEDIATE');
+        try {
+            const last = db.prepare('SELECT entry_no, hash FROM audit_entries ORDER BY entry_no DESC LIMIT 1').get() as
+                | { entry_no: number; hash: string }
+                | undefined;
+            const e = nextAuditEntry(last ? { entryNo: last.entry_no, hash: last.hash } : null, entry);
+            db.prepare(
+                'INSERT INTO audit_entries (entry_no, recorded_at, actor_type, action, entity_type, details, hash) VALUES (?, ?, ?, ?, ?, ?, ?)',
+            ).run(e.entryNo, e.recordedAt, e.actorType, e.action, e.entityType, e.details, e.hash);
+            db.exec('COMMIT');
+        } catch (err) {
+            db.exec('ROLLBACK');
+            throw err;
+        }
+    }
+
+    async listAuditEntries(): Promise<AuditEntry[]> {
+        const rows = this.conn().prepare('SELECT * FROM audit_entries ORDER BY entry_no').all() as unknown as AuditRow[];
+        return rows.map((r) => ({
+            entryNo: r.entry_no,
+            recordedAt: r.recorded_at,
+            actorType: r.actor_type as AuditEntry['actorType'],
+            action: r.action,
+            entityType: r.entity_type,
+            details: r.details,
+            hash: r.hash,
+        }));
     }
 
     async close(): Promise<void> {

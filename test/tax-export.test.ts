@@ -145,6 +145,10 @@ test('tax export selects one year, lists missing receipts, and reports altered f
         assert.equal(missing.length, 1);
         assert.ok(missing[0].includes(`"'=HYPERLINK(""http://evil"";""x"")"`), 'formula text must be neutralised');
 
+        assert.deepEqual(rows(files, 'totals.csv'), [
+            'CHF;CH9300762011623852957;3;7000.00;100.00;1;50.00',
+            'CHF;all accounts;3;7000.00;100.00;1;50.00',
+        ]);
         assert.equal(rows(files, 'documents.csv').length, 2);
         assert.ok(files.has('proofs/2025-12-20_Zuerich-Mueller-Soehne_CHF-50.00_ASN-000001.pdf'));
         assert.match(rows(files, 'balances.csv')[0], /;1234\.56;2026-12-31;yes;yes$/);

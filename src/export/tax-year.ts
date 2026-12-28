@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { extname } from 'node:path';
+import { taxYearTotalsWithCobol } from '../cobol/tax-year.ts';
 import type { StoredLink, VaultRepository } from '../db/repository.ts';
 import { foldAscii } from '../dms/classification-rules.ts';
 import type { DmsDocument } from '../dms/vault.ts';
@@ -181,7 +182,8 @@ export async function buildTaxYearExport(repo: VaultRepository, year: number): P
         ]);
     }
 
-    const unproven = transactions.filter((t) => t.creditDebit === 'DBIT' && docsFor(t).length === 0);
+    const { totals } = taxYearTotalsWithCobol(transactions.map((t) => ({ ...t, receipts: docsFor(t).length })), year);
+    const unproven = totals.missing.map((i) => transactions[i]);
 
     const entries: ZipEntry[] = [
         {
@@ -191,6 +193,21 @@ export async function buildTaxYearExport(repo: VaultRepository, year: number): P
         {
             path: 'missing-receipts.csv',
             data: toCsv(TRANSACTION_HEADER, unproven.map((t) => transactionRow(t, []))),
+        },
+        {
+            path: 'totals.csv',
+            data: toCsv(
+                ['currency', 'iban', 'entries', 'money_in', 'money_out', 'payments_without_receipt', 'amount_without_receipt'],
+                totals.rows.map((r) => [
+                    r.currency,
+                    r.accountIban ?? 'all accounts',
+                    String(r.entries),
+                    formatMinor(r.inMinor),
+                    formatMinor(r.outMinor),
+                    String(r.missing),
+                    formatMinor(r.missingMinor),
+                ]),
+            ),
         },
         {
             path: 'documents.csv',
@@ -239,6 +256,7 @@ function renderReadme(s: TaxYearSummary, yearEnd: string): string {
         '',
         `transactions.csv      ${s.transactions} booked bank entries`,
         `missing-receipts.csv  ${s.missingReceipts} payments without a linked document`,
+        'totals.csv            money in and out per account and currency',
         `documents.csv         ${s.documents} documents dated or paid in ${s.year}`,
         `proofs/               ${s.proofFiles} original files`,
         'balances.csv          latest imported balance per account',

@@ -149,4 +149,100 @@ echo "$hint_out" | grep -q "CATEGORY=INVOICE"
 tags_out="$(printf 'DATE|2026-11-02\nQRR|210000000003139471430009017\nEinwohnerkontrolle Spende Frist Kuendigung\n' | "$BIN_DIR/doc_classify")"
 echo "$tags_out" | grep -q "TAGS=2026,government,qr-bill,tax-deductible,action-required,cancellation$"
 
+# Insurance: yearly premiums per currency, in a fixed order.
+ins_out="$(printf 'PREMIUM|EUR|QUARTER|10.00\nPREMIUM|CHF|MONTH|312.05\nPREMIUM|CHF|YEAR|312.40\nPREMIUM|CHF|HALF_YEAR|50.00\n' | "$BIN_DIR/insurance_calc")"
+[ "$ins_out" = "$(printf 'YEARLY|CHF|4157.00\nYEARLY|EUR|40.00')" ] || { echo "Unexpected yearly premiums: $ins_out" >&2; exit 1; }
+
+# Insurance: the last day a cancellation may arrive.
+check_notice() {
+    local got
+    got="$(printf 'NOTICE|%s|%s\n' "$1" "$2" | "$BIN_DIR/insurance_calc")"
+    [ "$got" = "CANCEL_BY|$3" ] || { echo "Notice $1 minus $2 months: expected $3, got: $got" >&2; exit 1; }
+}
+check_notice 2026-12-31 3 2026-09-30
+check_notice 2027-01-01 3 2026-09-30
+check_notice 2027-05-31 3 2027-02-28
+check_notice 2028-05-31 3 2028-02-29
+check_notice 2027-06-15 3 2027-03-15
+check_notice 2027-02-28 1 2027-01-31
+check_notice 2027-03-30 1 2027-02-28
+check_notice 2027-06-30 12 2026-06-30
+
+# Wrong input is refused instead of giving a plausible but wrong answer.
+for bad in 'NOTICE|2027-02-30|3' 'NOTICE|2027-06-30|0' 'NOTICE|2027-06-30|13' 'NOTICE|2027-06-30|-3' 'NOTICE|30.06.2027|3' \
+    'PREMIUM|GBP|YEAR|10.00' 'PREMIUM|CHF|WEEK|10.00' 'PREMIUM|CHF|MONTH|9999999999999.99' 'PREMIUM|CHF|YEAR|abc' 'OTHER|1'; do
+    set +e
+    bad_out="$(printf '%s\n' "$bad" | "$BIN_DIR/insurance_calc")"
+    rc_ins=$?
+    set -e
+    if [ "$rc_ins" -eq 0 ] || ! echo "$bad_out" | grep -q '^ERROR|'; then
+        echo "Expected an error for $bad, got RC=$rc_ins: $bad_out" >&2
+        exit 1
+    fi
+done
+
+# Tax year: only booked entries of the year count. Totals per account and currency.
+tax_year_in='YEAR|2026
+TX|1|2026-03-01|BOOKED|DBIT|CH93|CHF|50.00|0
+TX|2|2025-12-31|BOOKED|DBIT|CH93|CHF|999.00|0
+TX|3|2026-04-01|PENDING|DBIT|CH93|CHF|999.00|0
+TX|4|2026-01-02|BOOKED|DBIT|CH11|EUR|20.10|0
+TX|5|2026-03-25|BOOKED|CRDT|CH93|CHF|7000.00|0
+TX|6|2026-12-31|BOOKED|DBIT|CH93|CHF|80.05|2
+TX|7|2026-01-01|BOOKED|DBIT|CH11|CHF|1.00|0'
+tax_year_want='MISSING|7
+ACCOUNT|CHF|CH11|1|0.00|1.00|1|1.00
+MISSING|1
+ACCOUNT|CHF|CH93|3|7000.00|130.05|1|50.00
+CURRENCY|CHF|4|7000.00|131.05|2|51.00
+MISSING|4
+ACCOUNT|EUR|CH11|1|0.00|20.10|1|20.10
+CURRENCY|EUR|1|0.00|20.10|1|20.10
+END|5'
+tax_year_out="$(printf '%s\n' "$tax_year_in" | "$BIN_DIR/tax_year")"
+[ "$tax_year_out" = "$tax_year_want" ] || { echo "Unexpected tax-year totals:" >&2; echo "$tax_year_out" >&2; exit 1; }
+[ "$(printf 'YEAR|2026\n' | "$BIN_DIR/tax_year")" = "END|0" ] || { echo "Expected END|0 for a year without entries" >&2; exit 1; }
+
+for bad in 'TX|1|2026-03-01|BOOKED|DBIT|CH93|CHF|50.00|0' $'YEAR|2026\nTX|1|2026-03-01|BOOKED|OTHER|CH93|CHF|50.00|0' \
+    $'YEAR|2026\nTX|1|2026-03-01|BOOKED|DBIT|CH93|CHF|x|0' $'YEAR|2026\nTX|1|2026-03-01|BOOKED|DBIT|CH93|CHF|50.00|' \
+    $'YEAR|2026\nTX|1|2026-03-01|BOOKED|DBIT|CH93|CHF|9999999999999.99|0\nTX|2|2026-03-01|BOOKED|DBIT|CH93|CHF|1.00|0'; do
+    set +e
+    bad_out="$(printf '%s\n' "$bad" | "$BIN_DIR/tax_year")"
+    rc_tax=$?
+    set -e
+    if [ "$rc_tax" -eq 0 ] || ! echo "$bad_out" | grep -q '^ERROR|'; then
+        echo "Expected an error for $bad, got RC=$rc_tax: $bad_out" >&2
+        exit 1
+    fi
+done
+
+# Audit log: numbers without gaps, checksums that match, and an optional checkpoint.
+hash_a="$(printf 'a%.0s' {1..64})"
+hash_b="$(printf 'b%.0s' {1..64})"
+check_audit() {
+    local got rc=0
+    got="$(printf '%s\n' "$1" | "$BIN_DIR/audit_check")" || rc=$?
+    [ "$got" = "$2" ] && [ "$rc" -eq "$3" ] || { echo "Audit check: expected RC=$3 and $2, got RC=$rc and $got" >&2; exit 1; }
+}
+check_audit "ENTRY|1|$hash_a|$hash_a
+ENTRY|2|$hash_b|$hash_b" 'END|2|0' 0
+check_audit "CHECKPOINT|2|$hash_b
+ENTRY|1|$hash_a|$hash_a
+ENTRY|2|$hash_b|$hash_b" 'END|2|0' 0
+check_audit "ENTRY|1|$hash_a|$hash_b
+ENTRY|4|$hash_a|$hash_b
+ENTRY|5|$hash_a|$hash_a" 'PROBLEM|1|CHANGED
+PROBLEM|4|GAP
+END|3|2' 4
+check_audit "CHECKPOINT|2|$hash_b
+ENTRY|1|$hash_a|$hash_a
+ENTRY|2|$hash_a|$hash_a" 'PROBLEM|2|CHECKPOINT
+END|2|1' 4
+check_audit "CHECKPOINT|9|$hash_b" 'PROBLEM|9|CHECKPOINT
+END|0|1' 4
+check_audit '' 'END|0|0' 0
+check_audit "ENTRY|x|$hash_a|$hash_a" 'ERROR|NUMBER' 8
+check_audit "ENTRY|1|$hash_a|" 'ERROR|CHECKSUM' 8
+check_audit "OTHER|1" 'ERROR|UNKNOWN_LINE' 8
+
 echo "cobol-ledger tests passed"
