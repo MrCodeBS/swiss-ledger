@@ -1,4 +1,5 @@
 import { amountOnLine, findDate } from '../dms/classifier.ts';
+import { lastDayOfNoticeWithCobol } from '../cobol/insurance.ts';
 import type { Currency } from '../domain/types.ts';
 import type { InsurancePolicy, PolicyKind, PremiumPeriod } from './policy.ts';
 
@@ -95,17 +96,6 @@ function endDateIn(part: string): string | null {
     return findDate(part.split(/\bbis\b|\buntil\b|[–—]|\s-\s/i).at(-1) ?? '');
 }
 
-/** The last day of notice. Rounds towards the earlier day, because being late costs a year. */
-export function lastDayOfNotice(endDate: string, months: number): string {
-    const end = new Date(`${endDate}T00:00:00Z`);
-    // A policy that ends on 1 January at 00:00 has 31 December as its last day.
-    if (end.getUTCDate() === 1) end.setUTCDate(0);
-    const isMonthEnd = new Date(end.getTime() + 86_400_000).getUTCDate() === 1;
-    const lastOfMonth = new Date(Date.UTC(end.getUTCFullYear(), end.getUTCMonth() - months + 1, 0));
-    if (!isMonthEnd && end.getUTCDate() < lastOfMonth.getUTCDate()) lastOfMonth.setUTCDate(end.getUTCDate());
-    return lastOfMonth.toISOString().slice(0, 10);
-}
-
 function noticeMonths(part: string): number | null {
     const m = /(\d{1,2}|[a-zäöü]+)[\s-]*(?:monat|month)/i.exec(part);
     if (!m) return null;
@@ -132,7 +122,7 @@ export function readPolicy(text: string): PolicySuggestion {
     const endDate = firstValue(END, endDateIn);
     const months = firstValue(NOTICE, noticeMonths);
     const printedCancelBy = firstValue(CANCEL_BY, endDateIn);
-    const cancelBy = printedCancelBy ?? (endDate && months ? lastDayOfNotice(endDate, months) : null);
+    const cancelBy = printedCancelBy ?? (endDate && months ? lastDayOfNoticeWithCobol(endDate, months).cancelBy : null);
 
     const coverage = lines.filter((l) => COVERED.test(l)).slice(0, 6).join('\n').slice(0, MAX_COVERAGE_CHARS);
 

@@ -5,7 +5,9 @@ import { formatMinor, parseDecimalToMinor } from '../domain/money.ts';
 import { validateQrrReference } from '../domain/qr-mod10.ts';
 import type { LedgerRollupResult, ParsedStatement } from '../domain/types.ts';
 
-function resolveBinary(name: string): string | null {
+export type CobolEngine = 'gnucobol' | 'ts-fallback';
+
+export function resolveBinary(name: string): string | null {
     const dir = process.env.COBOL_BIN_DIR;
     if (!dir) {
         return null;

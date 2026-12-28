@@ -91,13 +91,29 @@ export function parsePolicyForm(id: string, form: PolicyForm): InsurancePolicy {
     };
 }
 
-/** What all policies cost in a year, one total per currency. */
-export function yearlyPremiums(policies: readonly InsurancePolicy[]): Array<{ currency: Currency; amountMinor: bigint }> {
+/** The last day of notice. Rounds towards the earlier day, because being late costs a year. */
+export function lastDayOfNotice(endDate: string, months: number): string {
+    const end = new Date(`${endDate}T00:00:00Z`);
+    // A policy that ends on 1 January at 00:00 has 31 December as its last day.
+    if (end.getUTCDate() === 1) end.setUTCDate(0);
+    const isMonthEnd = new Date(end.getTime() + 86_400_000).getUTCDate() === 1;
+    const lastOfMonth = new Date(Date.UTC(end.getUTCFullYear(), end.getUTCMonth() - months + 1, 0));
+    if (!isMonthEnd && end.getUTCDate() < lastOfMonth.getUTCDate()) lastOfMonth.setUTCDate(end.getUTCDate());
+    return lastOfMonth.toISOString().slice(0, 10);
+}
+
+export interface YearlyPremium {
+    currency: Currency;
+    amountMinor: bigint;
+}
+
+/** TypeScript version of insurance_calc.cbl: one total per currency. */
+export function yearlyPremiums(policies: readonly InsurancePolicy[]): YearlyPremium[] {
     const totals = new Map<Currency, bigint>();
     for (const p of policies) {
         if (p.premiumMinor === null || p.premiumPeriod === null) continue;
         const yearly = p.premiumMinor * PAYMENTS_PER_YEAR[p.premiumPeriod];
         totals.set(p.currency, (totals.get(p.currency) ?? 0n) + yearly);
     }
-    return Array.from(totals, ([currency, amountMinor]) => ({ currency, amountMinor }));
+    return Array.from(totals, ([currency, amountMinor]) => ({ currency, amountMinor })).sort((a, b) => (a.currency < b.currency ? -1 : 1));
 }
