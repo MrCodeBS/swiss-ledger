@@ -1,5 +1,5 @@
 import type { DmsDocType, DmsDocument, DmsTransactionLink } from '../dms/vault.ts';
-import type { ExtractedInvoice, InvoiceDecision, TriageReason } from '../domain/invoice-triage.ts';
+import type { ExtractedInvoice, InvoiceDecision, RegisterStatus, TriageReason, UncheckedField } from '../domain/invoice-triage.ts';
 import type { BankId, Currency, NormalizedTransaction, ParsedStatement } from '../domain/types.ts';
 
 export type DocumentSort = 'newest' | 'sender' | 'category' | 'amount';
@@ -44,6 +44,9 @@ export interface StoredInvoiceCheck {
     decision: 'PAY' | 'NOT_PAY';
     reason: TriageReason;
     rereadRequired: boolean;
+    unchecked: UncheckedField[];
+    registerStatus: RegisterStatus | null;
+    registerName: string | null;
 }
 
 export interface DocumentInsertResult {

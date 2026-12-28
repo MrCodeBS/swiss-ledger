@@ -1,5 +1,5 @@
 import type { DmsDocStatus, DmsDocType, DmsDocument, DmsTransactionLink } from '../dms/vault.ts';
-import type { ExtractedInvoice, InvoiceDecision, TriageReason } from '../domain/invoice-triage.ts';
+import type { ExtractedInvoice, InvoiceDecision, RegisterStatus, TriageReason, UncheckedField } from '../domain/invoice-triage.ts';
 import type { BankId, Currency, NormalizedTransaction, ParsedStatement } from '../domain/types.ts';
 import type {
     DocumentInsertResult,
@@ -60,6 +60,12 @@ export class PostgresVaultRepository implements VaultRepository {
                 updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
                 PRIMARY KEY (workspace_id, invoice_id)
             )`,
+        );
+        await this.pool.query(
+            `ALTER TABLE invoice_decisions
+                ADD COLUMN IF NOT EXISTS unchecked TEXT NOT NULL DEFAULT '',
+                ADD COLUMN IF NOT EXISTS register_status TEXT,
+                ADD COLUMN IF NOT EXISTS register_name TEXT`,
         );
 
         const ws = await this.pool.query<{ id: string }>(
@@ -571,10 +577,15 @@ export class PostgresVaultRepository implements VaultRepository {
             }
             await pool.query(
                 `INSERT INTO invoice_decisions (
-                    workspace_id, invoice_id, invoice_number, vendor_uid, iban, currency, total_minor, decision, reason, reread_required
-                 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+                    workspace_id, invoice_id, invoice_number, vendor_uid, iban, currency, total_minor, decision, reason, reread_required,
+                    unchecked, register_status, register_name
+                 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
                  ON CONFLICT (workspace_id, invoice_id) DO NOTHING`,
-                [ws, inv.id, inv.invoiceNumber, inv.vendorUid, inv.iban, inv.currency, inv.totalMinor.toString(), d.decision, d.reason, d.rereadRequired],
+                [
+                    ws, inv.id, inv.invoiceNumber, inv.vendorUid, inv.iban, inv.currency, inv.totalMinor.toString(),
+                    d.decision, d.reason, d.rereadRequired,
+                    (d.unchecked ?? []).join(','), d.registerStatus ?? null, d.registerName ?? null,
+                ],
             );
         }
     }
@@ -592,6 +603,9 @@ export class PostgresVaultRepository implements VaultRepository {
             decision: string;
             reason: string;
             reread_required: boolean;
+            unchecked: string;
+            register_status: string | null;
+            register_name: string | null;
         }>('SELECT * FROM invoice_decisions WHERE workspace_id = $1 ORDER BY invoice_id ASC', [ws]);
 
         return res.rows.map((r) => ({
@@ -603,6 +617,9 @@ export class PostgresVaultRepository implements VaultRepository {
             totalMinor: BigInt(r.total_minor),
             decision: r.decision as 'PAY' | 'NOT_PAY',
             reason: r.reason as TriageReason,
+            unchecked: r.unchecked.split(',').filter(Boolean) as UncheckedField[],
+            registerStatus: r.register_status as RegisterStatus | null,
+            registerName: r.register_name,
             rereadRequired: r.reread_required,
         }));
     }

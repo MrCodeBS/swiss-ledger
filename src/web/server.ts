@@ -5,10 +5,12 @@ import { basename, dirname, extname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { rollupStatementWithCobol } from '../cobol/client.ts';
 import { parseCamt053Xml } from '../connectors/camt053-parser.ts';
+import { type CompanyRegister, ZefixRegister } from '../connectors/zefix.ts';
 import { createVaultRepository, rematchAllStoredDocuments, seedRepositoryFromFixtures } from '../db/factory.ts';
-import type { DocumentSort, VaultRepository } from '../db/repository.ts';
+import type { DocumentSort, StoredInvoiceCheck, VaultRepository } from '../db/repository.ts';
 import { buildSortedArchivePath, classifyAndExtractDocument, isValidIsoDate } from '../dms/classifier.ts';
 import { extractTextFromFile } from '../dms/extractor.ts';
+import { checkInvoiceDocument } from '../dms/invoice-check.ts';
 import { DMS_DOC_TYPES, type DmsDocType, type DmsDocument } from '../dms/vault.ts';
 import { formatMinor, formatSwissMinor, parseDecimalToMinor } from '../domain/money.ts';
 import { buildTaxYearExport, listExportYears } from '../export/tax-year.ts';
@@ -24,6 +26,8 @@ export interface SinghGlobalServerOptions {
     databaseUrl?: string;
     repo?: VaultRepository;
     seedFixtures?: boolean;
+    /** Looks up vendors by UID. Without it, nothing leaves this computer. */
+    companyRegister?: CompanyRegister;
 }
 
 const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
@@ -127,6 +131,7 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
     const usesSampleData = resolve(importsDir) === resolve(sampleImportsDir);
     const inboxDir = options.inboxDir ?? process.env.DMS_INBOX_DIR ?? join(rootDir, 'fixtures', 'dms-inbox');
     const vaultDir = options.vaultDir ?? process.env.DMS_VAULT_DIR ?? join(rootDir, 'vault');
+    const companyRegister = options.companyRegister ?? null;
     const shouldSeed = options.seedFixtures ?? true;
 
     const ownsRepo = !options.repo;
@@ -137,13 +142,22 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
             sqlitePath: options.sqlitePath,
         });
 
+    async function checkStoredDocument(doc: DmsDocument): Promise<StoredInvoiceCheck | null> {
+        if (!existsSync(doc.sourceFile)) return null;
+        const text = extractTextFromFile(readFileSync(doc.sourceFile), basename(doc.sourceFile));
+        return checkInvoiceDocument(repo, doc, text, companyRegister);
+    }
+
     let initPromise: Promise<void> | null = null;
     function ensureReady(): Promise<void> {
         if (!initPromise) {
             initPromise = (async () => {
                 await repo.init();
                 if (shouldSeed) {
-                    await seedRepositoryFromFixtures(repo, importsDir, inboxDir, vaultDir, usesSampleData);
+                    const imported = await seedRepositoryFromFixtures(repo, importsDir, inboxDir, vaultDir, usesSampleData);
+                    if (!usesSampleData) {
+                        for (const doc of imported) await checkStoredDocument(doc);
+                    }
                 }
             })();
         }
@@ -226,12 +240,7 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
                         documents: search.documents.map(serializeDocument),
                     },
                     matches: links,
-                    triage: triage.map((t) => ({
-                        invoiceId: t.invoiceId,
-                        decision: t.decision,
-                        reason: t.reason,
-                        rereadRequired: t.rereadRequired,
-                    })),
+                    triage: triage.map(serializeCheck),
                 });
                 return;
             }
@@ -312,6 +321,11 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
                     entityType: 'document',
                     metadata: { asn, docType: nextType, correspondent: nextSender },
                 });
+
+                // Existing results are kept, so a manual decision is never overwritten.
+                if (updated && nextType !== existing.docType) {
+                    await checkStoredDocument(updated);
+                }
 
                 sendJson(res, 200, { document: updated ? serializeDocument(updated) : null });
                 return;
@@ -446,6 +460,14 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
                     writeSortedArchiveCopy(vaultDir, sortedPath, storedPath);
                 }
 
+                const check =
+                    resInsert.duplicatesSkipped === 0
+                        ? await checkInvoiceDocument(repo, saved, extractedText, companyRegister, {
+                              totalMinor: body.amount?.trim() ? amountMinor : undefined,
+                              iban: body.iban?.trim() ? (iban ?? undefined) : undefined,
+                          })
+                        : null;
+
                 await rematchAllStoredDocuments(repo);
                 await repo.recordAudit({
                     actorType: 'user',
@@ -458,12 +480,15 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
                         category: saved.docType,
                         correspondent: saved.correspondent,
                         archivePath: saved.storagePath,
+                        invoiceDecision: check?.decision ?? null,
+                        invoiceReason: check?.reason ?? null,
                     },
                 });
 
                 sendJson(res, resInsert.duplicatesSkipped > 0 ? 200 : 201, {
                     duplicate: resInsert.duplicatesSkipped > 0,
                     document: serializeDocument(saved),
+                    invoiceCheck: check ? serializeCheck(check) : null,
                     autoSorted: {
                         category: saved.docType,
                         correspondent: saved.correspondent,
@@ -498,12 +523,7 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
                 });
 
                 sendJson(res, 200, {
-                    item: {
-                        invoiceId: updated.invoiceId,
-                        decision: updated.decision,
-                        reason: updated.reason,
-                        rereadRequired: updated.rereadRequired,
-                    },
+                    item: serializeCheck(updated),
                 });
                 return;
             }
@@ -522,6 +542,18 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
     }
 
     return server;
+}
+
+function serializeCheck(c: StoredInvoiceCheck) {
+    return {
+        invoiceId: c.invoiceId,
+        decision: c.decision,
+        reason: c.reason,
+        rereadRequired: c.rereadRequired,
+        unchecked: c.unchecked,
+        registerStatus: c.registerStatus,
+        registerName: c.registerName,
+    };
 }
 
 function serializeDocument(d: DmsDocument) {
@@ -544,7 +576,9 @@ function serializeDocument(d: DmsDocument) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
     const port = Number(process.env.PORT ?? 3000);
     const host = process.env.HOST ?? '127.0.0.1';
-    const server = createSinghGlobalServer();
+    const server = createSinghGlobalServer({
+        companyRegister: process.env.ZEFIX_CHECK === 'off' ? undefined : new ZefixRegister(),
+    });
     server.listen(port, host, () => {
         console.log(`Singh Global Finance & Documents listening at http://${host}:${port}`);
     });

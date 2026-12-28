@@ -3,7 +3,7 @@ import { basename, join } from 'node:path';
 import { rollupStatementWithCobol } from '../cobol/client.ts';
 import { triageInvoicesWithCobol } from '../cobol/invoice-format.ts';
 import { ingestAllBankFolders } from '../connectors/camt053-folder.ts';
-import { matchDmsTransactionsWithCobol, scanInboxDocuments } from '../dms/vault.ts';
+import { type DmsDocument, matchDmsTransactionsWithCobol, scanInboxDocuments } from '../dms/vault.ts';
 import type { ExtractedInvoice } from '../domain/invoice-triage.ts';
 import type { ParsedStatement } from '../domain/types.ts';
 import { PostgresVaultRepository } from './postgres-repository.ts';
@@ -81,9 +81,9 @@ export async function seedRepositoryFromFixtures(
     inboxDir: string,
     vaultDir: string,
     includeSampleInvoices = false,
-): Promise<void> {
+): Promise<DmsDocument[]> {
     if (!(await repo.isEmpty())) {
-        return;
+        return [];
     }
 
     const originalsDir = join(vaultDir, 'originals');
@@ -121,6 +121,7 @@ export async function seedRepositoryFromFixtures(
         entityType: 'workspace',
         metadata: { statements: statements.length, documents: inserted.insertedCount },
     });
+    return inserted.documents;
 }
 
 export async function rematchAllStoredDocuments(repo: VaultRepository): Promise<void> {

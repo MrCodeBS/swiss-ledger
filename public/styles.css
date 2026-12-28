@@ -739,6 +739,13 @@ dialog::backdrop {
     padding: 5px 10px;
 }
 
+.check-note small {
+    display: block;
+    margin-top: 2px;
+    color: var(--ink-2);
+    font-size: 0.75rem;
+}
+
 .export-form:not(.hidden) {
     display: flex;
     gap: 8px;
