@@ -16,6 +16,8 @@ EnvironmentFile=/etc/singhglobal.env
 # Your own files instead of the sample data. Read once, on the first start.
 Environment=BANK_IMPORTS_DIR=/opt/singhglobal/bank-imports
 Environment=DMS_INBOX_DIR=/opt/singhglobal/inbox
+# Checked every few seconds for new scans.
+Environment=SCAN_DIR=/opt/singhglobal/scans
 Environment=COBOL_BIN_DIR=/opt/singhglobal/services/cobol-ledger/bin
 ExecStart=/usr/bin/node /opt/singhglobal/src/web/server.ts
 Restart=on-failure

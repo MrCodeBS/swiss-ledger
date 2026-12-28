@@ -11,6 +11,7 @@ import type { DocumentSort, StoredInvoiceCheck, VaultRepository } from '../db/re
 import { buildSortedArchivePath, classifyAndExtractDocument, isValidIsoDate } from '../dms/classifier.ts';
 import { readDocumentText } from '../dms/qr-image-reader.ts';
 import { checkInvoiceDocument } from '../dms/invoice-check.ts';
+import { createScanFolder, UnreadableScan } from '../dms/scan-folder.ts';
 import { DMS_DOC_TYPES, type DmsDocType, type DmsDocument } from '../dms/vault.ts';
 import { formatMinor, formatSwissMinor, parseDecimalToMinor } from '../domain/money.ts';
 import { buildTaxYearExport, listExportYears } from '../export/tax-year.ts';
@@ -31,6 +32,32 @@ export interface SinghGlobalServerOptions {
     companyRegister?: CompanyRegister;
     /** Required to use the app from other devices. */
     password?: string;
+    /** New PDFs and images in this folder are imported by themselves. */
+    scanDir?: string;
+}
+
+/** Values typed in by the user, which win over what was read from the file. */
+interface DocumentFields {
+    docType?: string;
+    correspondent?: string;
+    date?: string;
+    currency?: string;
+    amount?: string;
+    tags?: string;
+    qrrReference?: string;
+    iban?: string;
+}
+
+interface NewDocument {
+    rawBytes: Buffer;
+    filename: string;
+    text: string;
+    fields: DocumentFields;
+    source: 'upload' | 'scan';
+}
+
+function toSafeName(filename: string): string {
+    return basename(filename).replace(/[^A-Za-z0-9._-]/g, '_');
 }
 
 const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
@@ -153,6 +180,109 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
         return checkInvoiceDocument(repo, doc, text, companyRegister);
     }
 
+    async function storeNow({ rawBytes, filename, text, fields, source }: NewDocument) {
+        const sha256 = createHash('sha256').update(rawBytes).digest('hex');
+        const classified = classifyAndExtractDocument({
+            filename,
+            text,
+            rawBytes,
+        });
+
+        const manualTags = (fields.tags ?? '')
+            .split(',')
+            .map((t) => t.trim())
+            .filter(Boolean);
+        const mergedTags = Array.from(new Set([...classified.tags, ...manualTags]));
+
+        const docType = parseOptionalDocType(fields.docType) ?? classified.docType;
+        const correspondent = fields.correspondent?.trim() || classified.correspondent;
+        const date = fields.date?.trim() || classified.date;
+        const currency = fields.currency?.trim() ? normalizeCurrency(fields.currency) : classified.currency;
+        const amountMinor = fields.amount?.trim() ? parseDecimalToMinor(fields.amount) : classified.amountMinor;
+        const qrrReference = fields.qrrReference?.trim()
+            ? fields.qrrReference.replace(/\s+/g, '')
+            : classified.qrrReference;
+        const iban = fields.iban?.trim() ? normalizeIban(fields.iban) : classified.iban;
+
+        // Store the file only once every field is valid, so a rejected
+        // upload leaves nothing behind.
+        const originalsDir = join(vaultDir, 'originals');
+        mkdirSync(originalsDir, { recursive: true });
+        const storedPath = join(originalsDir, `${sha256.slice(0, 12)}_${filename}`);
+        writeFileSync(storedPath, rawBytes);
+
+        const draftDoc: DmsDocument = {
+            asn: 0,
+            sha256,
+            date,
+            docType,
+            correspondent,
+            currency,
+            amountMinor,
+            qrrReference,
+            iban,
+            tags: mergedTags,
+            storagePath: '',
+            status: 'A',
+            sourceFile: storedPath,
+            excerpt: classified.excerpt,
+        };
+
+        const resInsert = await repo.insertDocuments([draftDoc]);
+        const duplicate = resInsert.duplicatesSkipped > 0;
+        let saved = resInsert.documents[0];
+
+        if (!duplicate) {
+            const sortedPath = buildSortedArchivePath(
+                saved.date,
+                saved.docType,
+                saved.correspondent,
+                saved.asn,
+                filename,
+            );
+            saved =
+                (await repo.updateDocumentMetadata(saved.asn, { storagePath: sortedPath })) ?? {
+                    ...saved,
+                    storagePath: sortedPath,
+                };
+            writeSortedArchiveCopy(vaultDir, sortedPath, storedPath);
+        }
+
+        const check =
+            !duplicate
+                ? await checkInvoiceDocument(repo, saved, text, companyRegister, {
+                      totalMinor: fields.amount?.trim() ? amountMinor : undefined,
+                      iban: fields.iban?.trim() ? (iban ?? undefined) : undefined,
+                  })
+                : null;
+
+        await rematchAllStoredDocuments(repo);
+        await repo.recordAudit({
+            actorType: source === 'scan' ? 'worker' : 'user',
+            action: source === 'scan' ? 'scan_document' : 'upload_document',
+            entityType: 'document',
+            metadata: {
+                asn: saved.asn,
+                sha256,
+                duplicate,
+                category: saved.docType,
+                correspondent: saved.correspondent,
+                archivePath: saved.storagePath,
+                invoiceDecision: check?.decision ?? null,
+                invoiceReason: check?.reason ?? null,
+            },
+        });
+        return { saved, duplicate, check };
+    }
+
+    // One at a time, so a scan and an upload never get the same number.
+    let lastStore: Promise<unknown> = Promise.resolve();
+    function storeDocument(document: NewDocument): ReturnType<typeof storeNow> {
+        const result = lastStore.then(() => storeNow(document));
+        lastStore = result.catch(() => {});
+        return result;
+    }
+
     let initPromise: Promise<void> | null = null;
     function ensureReady(): Promise<void> {
         if (!initPromise) {
@@ -168,6 +298,26 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
         }
         return initPromise;
     }
+
+    const scanFolder = options.scanDir
+        ? createScanFolder({
+              dir: options.scanDir,
+              importScan: async (rawBytes, scanName) => {
+                  await ensureReady();
+                  const filename = toSafeName(scanName);
+                  const text = await readDocumentText(rawBytes, filename);
+                  if (!text) throw new UnreadableScan('no text or QR code found');
+                  await storeDocument({ rawBytes, filename, text, fields: {}, source: 'scan' });
+              },
+              onFailed: (filename, reason) =>
+                  repo.recordAudit({
+                      actorType: 'worker',
+                      action: 'scan_failed',
+                      entityType: 'document',
+                      metadata: { filename, reason },
+                  }),
+          })
+        : null;
 
     const auth = createAuth({
         password: options.password,
@@ -239,6 +389,7 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
                 sendJson(res, 200, {
                     brand: 'SINGH GLOBAL',
                     signedIn: options.password !== undefined,
+                    failedScans: scanFolder?.countFailed() ?? 0,
                     totalLiquiditySwiss: formatSwissMinor(totalLiquidityMinor),
                     exportYears: await listExportYears(repo),
                     categoryCounts,
@@ -386,18 +537,7 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
             }
 
             if (method === 'POST' && pathname === '/api/upload/document') {
-                const body = await readJsonBody<{
-                    filename?: string;
-                    contentBase64?: string;
-                    docType?: string;
-                    correspondent?: string;
-                    date?: string;
-                    currency?: string;
-                    amount?: string;
-                    tags?: string;
-                    qrrReference?: string;
-                    iban?: string;
-                }>(req);
+                const body = await readJsonBody<DocumentFields & { filename?: string; contentBase64?: string }>(req);
 
                 const rawBytes = body.contentBase64 ? Buffer.from(body.contentBase64, 'base64') : null;
                 if (!rawBytes || rawBytes.length === 0) {
@@ -405,105 +545,22 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
                     return;
                 }
 
-                const safeName = basename(body.filename ?? 'upload.pdf').replace(/[^A-Za-z0-9._-]/g, '_');
-                const sha256 = createHash('sha256').update(rawBytes).digest('hex');
-                const extractedText = await readDocumentText(rawBytes, safeName);
-                const classified = classifyAndExtractDocument({
-                    filename: safeName,
-                    text: extractedText,
-                    rawBytes,
-                });
-
-                const manualTags = (body.tags ?? '')
-                    .split(',')
-                    .map((t) => t.trim())
-                    .filter(Boolean);
-                const mergedTags = Array.from(new Set([...classified.tags, ...manualTags]));
-
-                const docType = parseOptionalDocType(body.docType) ?? classified.docType;
-                const correspondent = body.correspondent?.trim() || classified.correspondent;
-                const date = body.date?.trim() || classified.date;
-                if (!isValidIsoDate(date)) {
-                    sendJson(res, 400, { error: `Invalid document date: ${date}` });
+                const safeName = toSafeName(body.filename ?? 'upload.pdf');
+                if (body.date?.trim() && !isValidIsoDate(body.date.trim())) {
+                    sendJson(res, 400, { error: `Invalid document date: ${body.date.trim()}` });
                     return;
                 }
-                const currency = body.currency?.trim() ? normalizeCurrency(body.currency) : classified.currency;
-                const amountMinor = body.amount?.trim() ? parseDecimalToMinor(body.amount) : classified.amountMinor;
-                const qrrReference = body.qrrReference?.trim()
-                    ? body.qrrReference.replace(/\s+/g, '')
-                    : classified.qrrReference;
-                const iban = body.iban?.trim() ? normalizeIban(body.iban) : classified.iban;
-
-                // Store the file only once every field is valid, so a rejected
-                // upload leaves nothing behind.
-                const originalsDir = join(vaultDir, 'originals');
-                mkdirSync(originalsDir, { recursive: true });
-                const storedPath = join(originalsDir, `${sha256.slice(0, 12)}_${safeName}`);
-                writeFileSync(storedPath, rawBytes);
-
-                const draftDoc: DmsDocument = {
-                    asn: 0,
-                    sha256,
-                    date,
-                    docType,
-                    correspondent,
-                    currency,
-                    amountMinor,
-                    qrrReference,
-                    iban,
-                    tags: mergedTags,
-                    storagePath: '',
-                    status: 'A',
-                    sourceFile: storedPath,
-                    excerpt: classified.excerpt,
-                };
-
-                const resInsert = await repo.insertDocuments([draftDoc]);
-                let saved = resInsert.documents[0];
-
-                if (resInsert.duplicatesSkipped === 0) {
-                    const sortedPath = buildSortedArchivePath(
-                        saved.date,
-                        saved.docType,
-                        saved.correspondent,
-                        saved.asn,
-                        safeName,
-                    );
-                    saved =
-                        (await repo.updateDocumentMetadata(saved.asn, { storagePath: sortedPath })) ?? {
-                            ...saved,
-                            storagePath: sortedPath,
-                        };
-                    writeSortedArchiveCopy(vaultDir, sortedPath, storedPath);
-                }
-
-                const check =
-                    resInsert.duplicatesSkipped === 0
-                        ? await checkInvoiceDocument(repo, saved, extractedText, companyRegister, {
-                              totalMinor: body.amount?.trim() ? amountMinor : undefined,
-                              iban: body.iban?.trim() ? (iban ?? undefined) : undefined,
-                          })
-                        : null;
-
-                await rematchAllStoredDocuments(repo);
-                await repo.recordAudit({
-                    actorType: 'user',
-                    action: 'upload_document',
-                    entityType: 'document',
-                    metadata: {
-                        asn: saved.asn,
-                        sha256,
-                        duplicate: resInsert.duplicatesSkipped > 0,
-                        category: saved.docType,
-                        correspondent: saved.correspondent,
-                        archivePath: saved.storagePath,
-                        invoiceDecision: check?.decision ?? null,
-                        invoiceReason: check?.reason ?? null,
-                    },
+                const text = await readDocumentText(rawBytes, safeName);
+                const { saved, duplicate, check } = await storeDocument({
+                    rawBytes,
+                    filename: safeName,
+                    text,
+                    fields: body,
+                    source: 'upload',
                 });
 
-                sendJson(res, resInsert.duplicatesSkipped > 0 ? 200 : 201, {
-                    duplicate: resInsert.duplicatesSkipped > 0,
+                sendJson(res, duplicate ? 200 : 201, {
+                    duplicate,
                     document: serializeDocument(saved),
                     invoiceCheck: check ? serializeCheck(check) : null,
                     autoSorted: {
@@ -552,6 +609,10 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
         }
     });
 
+    if (scanFolder) {
+        server.on('listening', () => scanFolder.start());
+        server.on('close', () => scanFolder.stop());
+    }
     if (ownsRepo) {
         server.on('close', () => {
             void repo.close();
@@ -600,6 +661,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     }
     const server = createSinghGlobalServer({
         password,
+        scanDir: process.env.SCAN_DIR || undefined,
         companyRegister: process.env.ZEFIX_CHECK === 'off' ? undefined : new ZefixRegister(),
     });
     server.listen(port, host, () => {

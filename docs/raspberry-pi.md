@@ -9,12 +9,12 @@ CI starts this Docker setup on a 64-bit ARM server for every change. It has not 
 ## Install with Docker
 
 1. Install [Docker for Debian](https://docs.docker.com/engine/install/debian/), including the Compose plugin.
-2. Get the code and create the two import folders:
+2. Get the code and create the import folders:
 
    ```bash
    git clone https://github.com/MrCodeBS/swiss-ledger.git
    cd swiss-ledger
-   mkdir -p bank-imports/{zkb,ubs,postfinance,raiffeisen,valiant} inbox
+   mkdir -p bank-imports/{zkb,ubs,postfinance,raiffeisen,valiant} inbox scans/{done,failed}
    ```
 
 3. Create a random password. Save it in your password manager:
@@ -34,6 +34,55 @@ CI starts this Docker setup on a 64-bit ARM server for every change. It has not 
 6. On another device in your network, open `http://<name-of-your-pi>.local:3000` and sign in.
 
 It starts again by itself after a reboot.
+
+## Scan straight into the app
+
+Your printer needs a "Scan to folder" option, also called "Scan to network" or "SMB". The app checks the `scans` folder every 5 seconds and imports new PDFs, JPEGs and PNGs. These steps share that folder in your home network. Run them in the project folder, as the user who created it.
+
+1. Install Samba and create a user only for the scanner. Choose a new password when asked, not the one for the app, because the printer stores it:
+
+   ```bash
+   mkdir -p scans/{done,failed}
+   sudo apt install samba
+   sudo useradd --no-create-home --shell /usr/sbin/nologin scanupload
+   sudo smbpasswd -a scanupload
+   ```
+
+2. Add the share:
+
+   ```bash
+   sudo tee -a /etc/samba/smb.conf <<EOF
+
+   [scans]
+   path = $PWD/scans
+   valid users = scanupload
+   force user = $USER
+   read only = no
+   veto files = /done/failed/
+   EOF
+   testparm -s
+   sudo systemctl restart smbd
+   ```
+
+   `veto files` hides scans that were already processed, so the scanner password does not open your old invoices.
+
+3. In the printer's settings, add a network folder:
+
+   - Folder: `\\<name-or-address-of-your-pi>\scans`
+   - User: `scanupload`, with the password from step 1
+   - File type: PDF or JPEG, 300 dpi, one file per document
+
+4. Scan an invoice and reload the app. The file moves to `scans/done`.
+
+If a scan cannot be read, it moves to `scans/failed` and the app shows a note above the document list. The reason is in the log:
+
+```bash
+docker compose logs app | grep Scan
+```
+
+If the printer cannot connect, it may only support the old SMB1 protocol. Do not turn SMB1 on, it is insecure. Use the printer's scan software on a computer instead and let it save to the same share.
+
+The app keeps its own copy of every imported scan, so you can empty `scans/done` whenever you like.
 
 ## Update
 

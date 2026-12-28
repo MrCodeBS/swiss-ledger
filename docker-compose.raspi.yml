@@ -26,9 +26,12 @@ services:
     environment:
       BANK_IMPORTS_DIR: /app/bank-imports
       DMS_INBOX_DIR: /app/inbox
+      # Checked every few seconds for new scans.
+      SCAN_DIR: /app/scans
     volumes:
       - ./bank-imports:/app/bank-imports:ro
       - ./inbox:/app/inbox:ro
+      - ./scans:/app/scans
     logging:
       driver: "json-file"
       options:

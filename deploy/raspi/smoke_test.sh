@@ -40,6 +40,15 @@ cat "$WORK/qr.json"; echo
 # Fields that could not be read are listed under "unchecked".
 grep -q '"unchecked":\[' "$WORK/qr.json" && ! grep -q '"unchecked":\[[^]]*"QR"' "$WORK/qr.json" || { echo "FAIL: the QR code in the PDF was not read" >&2; exit 1; }
 
+echo "Putting a photo into the scan folder..."
+cp test/files/qr-invoice.jpg scans/smoke-test.jpg
+for _ in $(seq 30); do
+    [ -f scans/done/smoke-test.jpg ] && break
+    sleep 2
+done
+[ -f scans/done/smoke-test.jpg ] || { echo "FAIL: the scan was not imported" >&2; exit 1; }
+curl -fsS -b "$WORK/cookies" "$BASE/api/documents/3/file" | cmp - test/files/qr-invoice.jpg || { echo "FAIL: the scan is not in the archive" >&2; exit 1; }
+
 echo "Replacing the app container..."
 docker compose up -d --force-recreate --no-deps --wait --wait-timeout 120 app
 login
