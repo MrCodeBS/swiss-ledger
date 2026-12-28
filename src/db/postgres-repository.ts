@@ -1,6 +1,7 @@
 import type { DmsDocStatus, DmsDocType, DmsDocument, DmsTransactionLink } from '../dms/vault.ts';
 import type { ExtractedInvoice, InvoiceDecision, RegisterStatus, TriageReason, UncheckedField } from '../domain/invoice-triage.ts';
 import type { BankId, Currency, NormalizedTransaction, ParsedStatement } from '../domain/types.ts';
+import type { InsurancePolicy, PolicyKind, PremiumPeriod } from '../insurance/policy.ts';
 import type {
     DocumentInsertResult,
     DocumentMetadataPatch,
@@ -66,6 +67,26 @@ export class PostgresVaultRepository implements VaultRepository {
                 ADD COLUMN IF NOT EXISTS unchecked TEXT NOT NULL DEFAULT '',
                 ADD COLUMN IF NOT EXISTS register_status TEXT,
                 ADD COLUMN IF NOT EXISTS register_name TEXT`,
+        );
+
+        await this.pool.query(
+            `CREATE TABLE IF NOT EXISTS insurance_policies (
+                workspace_id UUID NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+                id UUID NOT NULL,
+                doc_asn INTEGER,
+                kind TEXT NOT NULL,
+                insurer TEXT NOT NULL,
+                policy_number TEXT,
+                coverage TEXT,
+                currency CHAR(3) NOT NULL CHECK (currency IN ('CHF', 'EUR', 'USD')),
+                deductible_minor BIGINT,
+                premium_minor BIGINT,
+                premium_period TEXT CHECK (premium_period IN ('MONTH', 'QUARTER', 'HALF_YEAR', 'YEAR')),
+                end_date DATE,
+                cancel_by DATE,
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                PRIMARY KEY (workspace_id, id)
+            )`,
         );
 
         const ws = await this.pool.query<{ id: string }>(
@@ -643,6 +664,68 @@ export class PostgresVaultRepository implements VaultRepository {
         }
         const all = await this.listInvoiceDecisions();
         return all.find((x) => x.invoiceId === invoiceId) ?? null;
+    }
+
+    async listPolicies(): Promise<InsurancePolicy[]> {
+        // Dates as text, so the server's time zone cannot move them by a day.
+        const res = await this.getPool().query<{
+            id: string;
+            doc_asn: number | null;
+            kind: string;
+            insurer: string;
+            policy_number: string | null;
+            coverage: string | null;
+            currency: string;
+            deductible_minor: string | null;
+            premium_minor: string | null;
+            premium_period: string | null;
+            end_text: string | null;
+            cancel_text: string | null;
+        }>(
+            `SELECT *, end_date::text AS end_text, cancel_by::text AS cancel_text
+             FROM insurance_policies
+             WHERE workspace_id = $1
+             ORDER BY cancel_by ASC NULLS LAST, insurer, id`,
+            [this.wsId()],
+        );
+        return res.rows.map((r) => ({
+            id: r.id,
+            docAsn: r.doc_asn,
+            kind: r.kind as PolicyKind,
+            insurer: r.insurer,
+            policyNumber: r.policy_number,
+            coverage: r.coverage,
+            currency: r.currency as Currency,
+            deductibleMinor: r.deductible_minor === null ? null : BigInt(r.deductible_minor),
+            premiumMinor: r.premium_minor === null ? null : BigInt(r.premium_minor),
+            premiumPeriod: r.premium_period as PremiumPeriod | null,
+            endDate: r.end_text,
+            cancelBy: r.cancel_text,
+        }));
+    }
+
+    async savePolicy(p: InsurancePolicy): Promise<void> {
+        await this.getPool().query(
+            `INSERT INTO insurance_policies (
+                workspace_id, id, doc_asn, kind, insurer, policy_number, coverage, currency,
+                deductible_minor, premium_minor, premium_period, end_date, cancel_by
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+             ON CONFLICT (workspace_id, id) DO UPDATE SET
+                doc_asn = EXCLUDED.doc_asn, kind = EXCLUDED.kind, insurer = EXCLUDED.insurer,
+                policy_number = EXCLUDED.policy_number, coverage = EXCLUDED.coverage, currency = EXCLUDED.currency,
+                deductible_minor = EXCLUDED.deductible_minor, premium_minor = EXCLUDED.premium_minor,
+                premium_period = EXCLUDED.premium_period, end_date = EXCLUDED.end_date,
+                cancel_by = EXCLUDED.cancel_by, updated_at = now()`,
+            [
+                this.wsId(), p.id, p.docAsn, p.kind, p.insurer, p.policyNumber, p.coverage, p.currency,
+                p.deductibleMinor?.toString() ?? null, p.premiumMinor?.toString() ?? null, p.premiumPeriod, p.endDate, p.cancelBy,
+            ],
+        );
+    }
+
+    async deletePolicy(id: string): Promise<boolean> {
+        const res = await this.getPool().query('DELETE FROM insurance_policies WHERE workspace_id = $1 AND id = $2', [this.wsId(), id]);
+        return (res.rowCount ?? 0) > 0;
     }
 
     async recordAudit(entry: RepositoryAuditEntry): Promise<void> {
