@@ -71,6 +71,8 @@
             <button type="button" class="tab" role="tab" aria-selected="false" tabindex="-1" data-tab="dms">Documents</button>
             <button type="button" class="tab" role="tab" aria-selected="false" tabindex="-1" data-tab="matches">Matches</button>
             <button type="button" class="tab" role="tab" aria-selected="false" tabindex="-1" data-tab="triage">Checks</button>
+            <button type="button" class="tab" role="tab" aria-selected="false" tabindex="-1" data-tab="insurance">Insurance</button>
+            <button type="button" class="tab" role="tab" aria-selected="false" tabindex="-1" data-tab="history">History</button>
         </div>
 
         <main class="panels">
@@ -175,6 +177,66 @@
                     </div>
                 </section>
             </div>
+
+            <section class="panel" data-panel="insurance">
+                <div class="panel-head">
+                    <div>
+                        <span class="card-title" id="insurance-heading">INSURANCE</span>
+                        <div class="mono" id="insurance-summary" style="font-size: 0.78rem; color: var(--ink-2); margin-top: 4px;"></div>
+                    </div>
+                    <button type="button" class="btn" id="add-policy-btn">Add Policy</button>
+                </div>
+                <p class="hidden" id="insurance-empty">No policies yet. Upload a policy under Documents, then choose it in Add Policy to fill in the form, or type it in.</p>
+                <div tabindex="0" role="region" aria-labelledby="insurance-heading" class="table-wrapper" id="insurance-table">
+                    <table>
+                        <thead>
+                            <tr>
+                                <th scope="col">Insurer</th>
+                                <th scope="col">Type</th>
+                                <th scope="col">Covers</th>
+                                <th scope="col" class="num">Deductible</th>
+                                <th scope="col" class="num">Premium</th>
+                                <th scope="col">Cancel by</th>
+                                <th scope="col">Document</th>
+                                <th scope="col">Action</th>
+                            </tr>
+                        </thead>
+                        <tbody id="insurance-tbody"></tbody>
+                    </table>
+                </div>
+            </section>
+
+            <section class="panel" data-panel="history">
+                <div class="panel-head">
+                    <div>
+                        <span class="card-title" id="history-heading">HISTORY</span>
+                        <div class="mono" id="history-summary" style="font-size: 0.78rem; color: var(--ink-2); margin-top: 4px;"></div>
+                    </div>
+                    <form class="search-form" id="checkpoint-form">
+                        <input type="text" id="checkpoint-input" aria-label="Checkpoint you saved earlier" placeholder="Saved checkpoint..." autocomplete="off" spellcheck="false" />
+                        <button type="submit">Check</button>
+                    </form>
+                </div>
+                <div class="history-status" id="history-status" role="status" aria-live="polite"></div>
+                <div class="hidden" id="checkpoint-row">
+                    <p class="history-note">Save this checkpoint somewhere else. Entering it later also shows whether the newest entries were removed or the whole history was replaced.</p>
+                    <code class="mono checkpoint" id="checkpoint"></code>
+                </div>
+                <div tabindex="0" role="region" aria-labelledby="history-heading" class="table-wrapper">
+                    <table>
+                        <thead>
+                            <tr>
+                                <th scope="col">No.</th>
+                                <th scope="col">Time</th>
+                                <th scope="col">By</th>
+                                <th scope="col">Action</th>
+                                <th scope="col">Details</th>
+                            </tr>
+                        </thead>
+                        <tbody id="history-tbody"></tbody>
+                    </table>
+                </div>
+            </section>
         </main>
 
         <footer class="footer">
@@ -273,6 +335,74 @@
         </form>
     </dialog>
 
+    <dialog id="policy-dialog" aria-labelledby="policy-dialog-title">
+        <div class="dialog-head">
+            <h2 id="policy-dialog-title">Add Policy</h2>
+            <button type="button" class="btn" id="close-policy-btn">Close</button>
+        </div>
+        <form id="policy-form">
+            <div class="dialog-body">
+                <div class="field">
+                    <label for="policy-doc">Fill in from document (optional)</label>
+                    <select id="policy-doc"></select>
+                </div>
+                <div class="upload-msg" id="policy-status" role="status" aria-live="polite"></div>
+                <div class="field-row">
+                    <div class="field">
+                        <label for="policy-insurer">Insurer</label>
+                        <input type="text" id="policy-insurer" name="insurer" required maxlength="80" />
+                    </div>
+                    <div class="field">
+                        <label for="policy-kind">Type</label>
+                        <select id="policy-kind" name="kind"></select>
+                    </div>
+                </div>
+                <div class="field">
+                    <label for="policy-coverage">What it covers</label>
+                    <textarea id="policy-coverage" name="coverage" rows="4" maxlength="500"></textarea>
+                </div>
+                <div class="field-row">
+                    <div class="field">
+                        <label for="policy-number">Policy number</label>
+                        <input type="text" id="policy-number" name="policyNumber" maxlength="40" />
+                    </div>
+                    <div class="field">
+                        <label for="policy-currency">Currency</label>
+                        <select id="policy-currency" name="currency"><option>CHF</option><option>EUR</option><option>USD</option></select>
+                    </div>
+                </div>
+                <div class="field-row">
+                    <div class="field">
+                        <label for="policy-deductible">Deductible</label>
+                        <input type="text" id="policy-deductible" name="deductible" inputmode="decimal" maxlength="15" placeholder="e.g. 200" />
+                    </div>
+                    <div class="field">
+                        <label for="policy-end">Policy ends</label>
+                        <input type="date" id="policy-end" name="endDate" />
+                    </div>
+                </div>
+                <div class="field-row">
+                    <div class="field">
+                        <label for="policy-premium">Premium</label>
+                        <input type="text" id="policy-premium" name="premium" inputmode="decimal" maxlength="15" placeholder="e.g. 312.40" />
+                    </div>
+                    <div class="field">
+                        <label for="policy-period">Paid</label>
+                        <select id="policy-period" name="premiumPeriod"></select>
+                    </div>
+                </div>
+                <div class="field">
+                    <label for="policy-cancel">Cancellation must arrive by</label>
+                    <input type="date" id="policy-cancel" name="cancelBy" />
+                </div>
+            </div>
+            <div class="dialog-foot">
+                <button type="button" class="btn hidden" id="delete-policy-btn">Delete</button>
+                <button type="submit" class="btn btn-primary" id="save-policy-btn">Save</button>
+            </div>
+        </form>
+    </dialog>
+
     <script>
         const DARK_THEMES = { 'swiss-dark': true, 'blue-dark': true, 'classic': true };
 
@@ -335,6 +465,55 @@
             return '';
         }
 
+        const ACTION_LABELS = {
+            seed_fixtures: 'First import',
+            upload_document: 'Document uploaded',
+            scan_document: 'Scan imported',
+            scan_failed: 'Scan not readable',
+            update_document_metadata: 'Document changed',
+            upload_statement: 'Statement uploaded',
+            override_invoice_decision: 'Invoice decision changed',
+            add_policy: 'Policy added',
+            update_policy: 'Policy changed',
+            delete_policy: 'Policy deleted',
+            export_tax_year: 'Tax year exported',
+            login: 'Signed in',
+            login_failed: 'Wrong password',
+            logout: 'Signed out',
+        };
+
+        const FIELD_LABELS = { docType: 'Category', correspondent: 'Sender', tags: 'Tags' };
+        const DECISION_LABELS = { PAY: 'approved', NOT_PAY: 'on hold' };
+
+        const PROBLEM_LABELS = {
+            GAP: 'one or more entries before it are missing',
+            CHANGED: 'it, or the entry before it, was changed after it was written',
+            CHECKPOINT: 'it does not match your checkpoint',
+        };
+
+        const POLICY_KIND_LABELS = {
+            HEALTH: 'Health',
+            ACCIDENT: 'Accident',
+            HOUSEHOLD: 'Household',
+            LIABILITY: 'Liability',
+            VEHICLE: 'Vehicle',
+            LEGAL: 'Legal protection',
+            TRAVEL: 'Travel',
+            LIFE: 'Life',
+            BUILDING: 'Building',
+            OTHER: 'Other',
+        };
+
+        const PERIOD_LABELS = {
+            MONTH: 'per month',
+            QUARTER: 'per quarter',
+            HALF_YEAR: 'per half year',
+            YEAR: 'per year',
+        };
+
+        const CANCEL_SOON_DAYS = 60;
+
+        let allDocuments = [];
         let activeCategory = 'ALL';
         let activeSort = 'newest';
         let activeQuery = '*';
@@ -644,6 +823,7 @@
             const res = await api('/api/overview');
             const data = await res.json();
 
+            allDocuments = data.dms.documents;
             document.getElementById('logout-form').classList.toggle('hidden', !data.signedIn);
             const failedScans = document.getElementById('failed-scans');
             failedScans.classList.toggle('hidden', !data.failedScans);
@@ -746,7 +926,248 @@
             await refreshDocuments();
         });
 
+        function daysUntil(isoDate) {
+            const now = new Date();
+            const today = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+            return Math.round((Date.parse(`${isoDate}T00:00:00Z`) - today) / 86400000);
+        }
+
+        function cancelByNote(policy) {
+            const note = el('div', 'check-note');
+            if (!policy.cancelBy) {
+                note.textContent = '—';
+                return note;
+            }
+            const days = daysUntil(policy.cancelBy);
+            const badge = days < 0 ? 'badge badge-neg' : days <= CANCEL_SOON_DAYS ? 'badge badge-warn' : 'badge';
+            note.appendChild(el('span', badge, policy.cancelBy));
+            note.appendChild(el('small', '', days < 0 ? 'Passed, check the new date' : days === 0 ? 'Today' : `${days} day${days === 1 ? '' : 's'} left`));
+            return note;
+        }
+
+        async function loadInsurance() {
+            const res = await api('/api/insurance');
+            const { policies, yearly } = await res.json();
+            const cost = yearly.map((t) => `${t.currency} ${t.amountSwiss} per year`);
+            document.getElementById('insurance-summary').textContent =
+                [`${policies.length} polic${policies.length === 1 ? 'y' : 'ies'}`, ...cost].join(' · ');
+            document.getElementById('insurance-empty').classList.toggle('hidden', policies.length > 0);
+            document.getElementById('insurance-table').classList.toggle('hidden', policies.length === 0);
+
+            const tbody = document.getElementById('insurance-tbody');
+            tbody.innerHTML = '';
+            for (const policy of policies) {
+                const tr = document.createElement('tr');
+                const insurerTh = el('th', 'check-note', policy.insurer);
+                insurerTh.scope = 'row';
+                if (policy.policyNumber) insurerTh.appendChild(el('small', 'mono', policy.policyNumber));
+                tr.appendChild(insurerTh);
+                tr.appendChild(el('td', '', POLICY_KIND_LABELS[policy.kind], 'Type'));
+                tr.appendChild(el('td', 'coverage', policy.coverage || '—', 'Covers'));
+                tr.appendChild(el('td', 'num', policy.deductibleSwiss ? `${policy.currency} ${policy.deductibleSwiss}` : '—', 'Deductible'));
+                const premiumTd = el('td', 'num', undefined, 'Premium');
+                const premium = el('div', 'check-note', policy.premiumSwiss ? `${policy.currency} ${policy.premiumSwiss}` : '—');
+                if (policy.premiumPeriod) premium.appendChild(el('small', '', PERIOD_LABELS[policy.premiumPeriod]));
+                premiumTd.appendChild(premium);
+                tr.appendChild(premiumTd);
+                tr.appendChild(el('td', '', undefined, 'Cancel by')).appendChild(cancelByNote(policy));
+                const docTd = el('td', 'mono', policy.docAsn ? undefined : '—', 'Document');
+                if (policy.docAsn) {
+                    const link = el('a', 'file-link', `ASN-${String(policy.docAsn).padStart(6, '0')}`);
+                    link.href = `/api/documents/${policy.docAsn}/file`;
+                    link.target = '_blank';
+                    link.rel = 'noopener';
+                    docTd.appendChild(link);
+                }
+                tr.appendChild(docTd);
+                const editBtn = el('button', 'btn btn-sm', 'Edit');
+                editBtn.type = 'button';
+                editBtn.setAttribute('aria-label', `Edit ${policy.insurer}, ${POLICY_KIND_LABELS[policy.kind]}`);
+                editBtn.addEventListener('click', () => openPolicy(policy));
+                tr.appendChild(el('td', '', undefined, 'Action')).appendChild(editBtn);
+                tbody.appendChild(tr);
+            }
+        }
+
+        const policyDialog = document.getElementById('policy-dialog');
+        const policyForm = document.getElementById('policy-form');
+        const policyStatus = document.getElementById('policy-status');
+        const policyDoc = document.getElementById('policy-doc');
+        const savePolicyBtn = document.getElementById('save-policy-btn');
+        const policyFields = Array.from(policyForm.querySelectorAll('[name]'));
+        let editedPolicyId = null;
+        /** What was filled in from a document. Values the user typed are never replaced. */
+        let filledIn = {};
+        let suggestionRequest = 0;
+
+        document.getElementById('policy-kind').append(...Object.entries(POLICY_KIND_LABELS).map(([v, label]) => new Option(label, v)));
+        document.getElementById('policy-period').append(new Option('—', ''), ...Object.entries(PERIOD_LABELS).map(([v, label]) => new Option(label, v)));
+
+        function documentOptions() {
+            const option = (d) => new Option(`${d.date} · ${d.correspondent} · ASN-${String(d.asn).padStart(6, '0')}`, String(d.asn));
+            const groups = [['Insurance', (d) => d.docType === 'INSURANCE'], ['Other documents', (d) => d.docType !== 'INSURANCE']];
+            return groups.flatMap(([label, belongs]) => {
+                const options = allDocuments.filter(belongs).map(option);
+                if (options.length === 0) return [];
+                const group = document.createElement('optgroup');
+                group.label = label;
+                group.append(...options);
+                return [group];
+            });
+        }
+
+        function openPolicy(policy) {
+            policyForm.reset();
+            editedPolicyId = policy ? policy.id : null;
+            filledIn = { kind: 'OTHER', currency: 'CHF' };
+            suggestionRequest += 1;
+            savePolicyBtn.disabled = false;
+            policyStatus.textContent = '';
+            policyDoc.replaceChildren(new Option('None', ''), ...documentOptions());
+            policyDoc.value = policy && policy.docAsn ? String(policy.docAsn) : '';
+            document.getElementById('policy-kind').value = 'OTHER';
+            if (policy) {
+                filledIn = {};
+                for (const input of policyFields) input.value = policy[input.name] ?? '';
+            }
+            document.getElementById('policy-dialog-title').textContent = policy ? 'Edit Policy' : 'Add Policy';
+            document.getElementById('delete-policy-btn').classList.toggle('hidden', !policy);
+            policyDialog.showModal();
+        }
+
+        policyDoc.addEventListener('change', async () => {
+            const request = ++suggestionRequest;
+            if (!policyDoc.value) {
+                savePolicyBtn.disabled = false;
+                policyStatus.textContent = '';
+                return;
+            }
+            policyStatus.textContent = 'Reading the document...';
+            savePolicyBtn.disabled = true;
+            try {
+                const res = await api(`/api/insurance/suggestion/${policyDoc.value}`);
+                const data = await res.json();
+                if (request !== suggestionRequest) return;
+                if (!res.ok) throw new Error(data.error);
+                for (const input of policyFields) {
+                    if (input.value !== '' && input.value !== filledIn[input.name]) continue;
+                    input.value = data.suggestion[input.name] ?? '';
+                    filledIn[input.name] = input.value;
+                }
+                policyStatus.textContent = 'Filled in from the document. Check every value, above all the cancellation date.';
+            } catch (err) {
+                if (request !== suggestionRequest) return;
+                policyStatus.textContent = err instanceof Error ? err.message : 'The document could not be read';
+            }
+            savePolicyBtn.disabled = false;
+        });
+
+        async function sendPolicy(method, body) {
+            const url = editedPolicyId ? `/api/insurance/${editedPolicyId}` : '/api/insurance';
+            savePolicyBtn.disabled = true;
+            try {
+                const res = await api(url, {
+                    method,
+                    headers: { 'Content-Type': 'application/json' },
+                    body: body && JSON.stringify(body),
+                });
+                const data = await res.json();
+                if (!res.ok) throw new Error(data.error || 'Not saved');
+                policyDialog.close();
+                await loadInsurance();
+            } catch (err) {
+                policyStatus.textContent = err instanceof Error ? err.message : 'Not saved';
+                policyStatus.scrollIntoView({ block: 'nearest' });
+            } finally {
+                savePolicyBtn.disabled = false;
+            }
+        }
+
+        policyForm.addEventListener('submit', (ev) => {
+            ev.preventDefault();
+            const values = Object.fromEntries(policyFields.map((input) => [input.name, input.value]));
+            void sendPolicy(editedPolicyId ? 'PUT' : 'POST', { ...values, docAsn: policyDoc.value ? Number(policyDoc.value) : null });
+        });
+        document.getElementById('add-policy-btn').addEventListener('click', () => openPolicy(null));
+        document.getElementById('close-policy-btn').addEventListener('click', () => policyDialog.close());
+        document.getElementById('delete-policy-btn').addEventListener('click', () => {
+            if (window.confirm('Delete this policy from the overview? The document stays in the archive.')) void sendPolicy('DELETE');
+        });
+
+        function describeEntry({ action, details: d }) {
+            if (action === 'update_document_metadata' && d.changes) {
+                const changes = Object.entries(d.changes).map(([field, [from, to]]) => {
+                    const show = (v) => (field === 'docType' ? CATEGORY_LABELS[v] : [v].flat().join(', ')) || '—';
+                    return `${FIELD_LABELS[field]}: ${show(from)} → ${show(to)}`;
+                });
+                return [`Document ${d.asn}`, ...changes].join(' · ');
+            }
+            if (action === 'override_invoice_decision') {
+                return `${d.invoiceId}: ${DECISION_LABELS[d.from]} → ${DECISION_LABELS[d.to]}`;
+            }
+            if (action === 'upload_document' || action === 'scan_document') {
+                return [`Document ${d.asn}`, d.correspondent, d.duplicate ? 'already stored' : null].filter(Boolean).join(' · ');
+            }
+            if (action === 'upload_statement') return `${d.iban} · ${d.inserted} new entries`;
+            if (action === 'export_tax_year') return String(d.year);
+            if (action === 'seed_fixtures') return `${d.statements} statements, ${d.documents} documents`;
+            if (action === 'scan_failed') return `${d.filename}: ${d.reason}`;
+            return d.insurer || d.text || '—';
+        }
+
+        async function loadHistory(savedCheckpoint) {
+            const status = document.getElementById('history-status');
+            const query = savedCheckpoint ? `?checkpoint=${encodeURIComponent(savedCheckpoint)}` : '';
+            const res = await api(`/api/audit${query}`);
+            const data = await res.json();
+            if (!res.ok) {
+                status.replaceChildren(el('span', 'badge badge-neg', data.error || 'Could not load the history'));
+                return;
+            }
+
+            const shown = data.entries.length;
+            document.getElementById('history-summary').textContent =
+                data.total > shown ? `Newest ${shown} of ${data.total} entries` : `${data.total} entries`;
+            document.getElementById('checkpoint-row').classList.toggle('hidden', !data.checkpoint || data.problems.length > 0);
+            document.getElementById('checkpoint').textContent = data.checkpoint || '';
+
+            if (data.problems.length === 0) {
+                status.replaceChildren(el('span', 'badge badge-pos', savedCheckpoint ? 'Matches your checkpoint' : 'No altered entries found'));
+            } else {
+                status.replaceChildren(
+                    el('span', 'badge badge-neg', 'The history was altered'),
+                    ...data.problems.slice(0, 5).map((p) => el('div', '', `Entry ${p.entryNo}: ${PROBLEM_LABELS[p.reason]}`)),
+                );
+                if (data.problems.length > 5) status.appendChild(el('div', '', `and ${data.problems.length - 5} more`));
+            }
+
+            const altered = new Set(data.problems.map((p) => p.entryNo));
+            document.getElementById('history-tbody').replaceChildren(...data.entries.map((entry) => {
+                const tr = document.createElement('tr');
+                const number = el('th', 'mono', String(entry.entryNo));
+                number.scope = 'row';
+                if (altered.has(entry.entryNo)) number.appendChild(el('span', 'badge badge-neg', 'Altered'));
+                tr.append(
+                    number,
+                    el('td', 'mono', new Date(entry.recordedAt).toLocaleString('de-CH'), 'Time'),
+                    el('td', '', entry.actorType === 'user' ? 'User' : 'App', 'By'),
+                    el('td', '', ACTION_LABELS[entry.action] || entry.action, 'Action'),
+                    el('td', 'history-details', describeEntry(entry), 'Details'),
+                );
+                return tr;
+            }));
+        }
+
+        document.getElementById('checkpoint-form').addEventListener('submit', (ev) => {
+            ev.preventDefault();
+            void loadHistory(document.getElementById('checkpoint-input').value.trim());
+        });
+        // Changes made in the other tabs since the page was opened.
+        document.querySelector('[data-tab="history"]').addEventListener('click', () => void loadHistory());
+
         loadOverview();
+        loadInsurance();
+        loadHistory();
     </script>
 </body>
 </html>

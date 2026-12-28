@@ -1,6 +1,8 @@
+import { type AuditEntry, nextAuditEntry } from '../audit/audit-log.ts';
 import type { DmsDocStatus, DmsDocType, DmsDocument, DmsTransactionLink } from '../dms/vault.ts';
 import type { ExtractedInvoice, InvoiceDecision, RegisterStatus, TriageReason, UncheckedField } from '../domain/invoice-triage.ts';
 import type { BankId, Currency, NormalizedTransaction, ParsedStatement } from '../domain/types.ts';
+import type { InsurancePolicy, PolicyKind, PremiumPeriod } from '../insurance/policy.ts';
 import type {
     DocumentInsertResult,
     DocumentMetadataPatch,
@@ -18,6 +20,16 @@ interface PgPool {
     end(): Promise<void>;
 }
 
+interface AuditRow {
+    entry_no: number;
+    recorded_at: string;
+    actor_type: string;
+    action: string;
+    entity_type: string;
+    details: string;
+    hash: string;
+}
+
 function buildCanonicalPath(doc: DmsDocument, asn: number): string {
     const compact = doc.date.replaceAll('-', '').slice(0, 8).padEnd(8, '0');
     const year = compact.slice(0, 4);
@@ -29,6 +41,7 @@ export class PostgresVaultRepository implements VaultRepository {
     private readonly connectionString: string;
     private pool: PgPool | null = null;
     private workspaceId: string | null = null;
+    private lastAudit: Promise<void> = Promise.resolve();
 
     constructor(connectionString: string) {
         this.connectionString = connectionString;
@@ -66,6 +79,40 @@ export class PostgresVaultRepository implements VaultRepository {
                 ADD COLUMN IF NOT EXISTS unchecked TEXT NOT NULL DEFAULT '',
                 ADD COLUMN IF NOT EXISTS register_status TEXT,
                 ADD COLUMN IF NOT EXISTS register_name TEXT`,
+        );
+
+        await this.pool.query(
+            `CREATE TABLE IF NOT EXISTS insurance_policies (
+                workspace_id UUID NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+                id UUID NOT NULL,
+                doc_asn INTEGER,
+                kind TEXT NOT NULL,
+                insurer TEXT NOT NULL,
+                policy_number TEXT,
+                coverage TEXT,
+                currency CHAR(3) NOT NULL CHECK (currency IN ('CHF', 'EUR', 'USD')),
+                deductible_minor BIGINT,
+                premium_minor BIGINT,
+                premium_period TEXT CHECK (premium_period IN ('MONTH', 'QUARTER', 'HALF_YEAR', 'YEAR')),
+                end_date DATE,
+                cancel_by DATE,
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                PRIMARY KEY (workspace_id, id)
+            )`,
+        );
+
+        await this.pool.query(
+            `CREATE TABLE IF NOT EXISTS audit_entries (
+                workspace_id UUID NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+                entry_no INTEGER NOT NULL,
+                recorded_at TEXT NOT NULL,
+                actor_type TEXT NOT NULL,
+                action TEXT NOT NULL,
+                entity_type TEXT NOT NULL,
+                details TEXT NOT NULL,
+                hash TEXT NOT NULL,
+                PRIMARY KEY (workspace_id, entry_no)
+            )`,
         );
 
         const ws = await this.pool.query<{ id: string }>(
@@ -645,20 +692,108 @@ export class PostgresVaultRepository implements VaultRepository {
         return all.find((x) => x.invoiceId === invoiceId) ?? null;
     }
 
-    async recordAudit(entry: RepositoryAuditEntry): Promise<void> {
-        const pool = this.getPool();
-        const ws = this.wsId();
-        await pool.query(
-            'INSERT INTO audit_logs (workspace_id, actor_type, action, entity_type, metadata) VALUES ($1, $2, $3, $4, $5::jsonb)',
-            [ws, entry.actorType, entry.action, entry.entityType, JSON.stringify(entry.metadata ?? {})],
+    async listPolicies(): Promise<InsurancePolicy[]> {
+        // Dates as text, so the server's time zone cannot move them by a day.
+        const res = await this.getPool().query<{
+            id: string;
+            doc_asn: number | null;
+            kind: string;
+            insurer: string;
+            policy_number: string | null;
+            coverage: string | null;
+            currency: string;
+            deductible_minor: string | null;
+            premium_minor: string | null;
+            premium_period: string | null;
+            end_text: string | null;
+            cancel_text: string | null;
+        }>(
+            `SELECT *, end_date::text AS end_text, cancel_by::text AS cancel_text
+             FROM insurance_policies
+             WHERE workspace_id = $1
+             ORDER BY cancel_by ASC NULLS LAST, insurer, id`,
+            [this.wsId()],
+        );
+        return res.rows.map((r) => ({
+            id: r.id,
+            docAsn: r.doc_asn,
+            kind: r.kind as PolicyKind,
+            insurer: r.insurer,
+            policyNumber: r.policy_number,
+            coverage: r.coverage,
+            currency: r.currency as Currency,
+            deductibleMinor: r.deductible_minor === null ? null : BigInt(r.deductible_minor),
+            premiumMinor: r.premium_minor === null ? null : BigInt(r.premium_minor),
+            premiumPeriod: r.premium_period as PremiumPeriod | null,
+            endDate: r.end_text,
+            cancelBy: r.cancel_text,
+        }));
+    }
+
+    async savePolicy(p: InsurancePolicy): Promise<void> {
+        await this.getPool().query(
+            `INSERT INTO insurance_policies (
+                workspace_id, id, doc_asn, kind, insurer, policy_number, coverage, currency,
+                deductible_minor, premium_minor, premium_period, end_date, cancel_by
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+             ON CONFLICT (workspace_id, id) DO UPDATE SET
+                doc_asn = EXCLUDED.doc_asn, kind = EXCLUDED.kind, insurer = EXCLUDED.insurer,
+                policy_number = EXCLUDED.policy_number, coverage = EXCLUDED.coverage, currency = EXCLUDED.currency,
+                deductible_minor = EXCLUDED.deductible_minor, premium_minor = EXCLUDED.premium_minor,
+                premium_period = EXCLUDED.premium_period, end_date = EXCLUDED.end_date,
+                cancel_by = EXCLUDED.cancel_by, updated_at = now()`,
+            [
+                this.wsId(), p.id, p.docAsn, p.kind, p.insurer, p.policyNumber, p.coverage, p.currency,
+                p.deductibleMinor?.toString() ?? null, p.premiumMinor?.toString() ?? null, p.premiumPeriod, p.endDate, p.cancelBy,
+            ],
         );
     }
 
-    async listAuditCount(): Promise<number> {
+    async deletePolicy(id: string): Promise<boolean> {
+        const res = await this.getPool().query('DELETE FROM insurance_policies WHERE workspace_id = $1 AND id = $2', [this.wsId(), id]);
+        return (res.rowCount ?? 0) > 0;
+    }
+
+    /** One at a time, because each entry needs the checksum of the one before. */
+    recordAudit(entry: RepositoryAuditEntry): Promise<void> {
+        const result = this.lastAudit.then(() => this.insertAudit(entry));
+        this.lastAudit = result.catch(() => {});
+        return result;
+    }
+
+    private async insertAudit(entry: RepositoryAuditEntry): Promise<void> {
         const pool = this.getPool();
         const ws = this.wsId();
-        const res = await pool.query<{ cnt: string }>('SELECT COUNT(*) AS cnt FROM audit_logs WHERE workspace_id = $1', [ws]);
-        return Number(res.rows[0].cnt);
+        for (let attempt = 1; ; attempt += 1) {
+            const last = await pool.query<{ entry_no: number; hash: string }>(
+                'SELECT entry_no, hash FROM audit_entries WHERE workspace_id = $1 ORDER BY entry_no DESC LIMIT 1',
+                [ws],
+            );
+            const row = last.rows[0];
+            const e = nextAuditEntry(row ? { entryNo: row.entry_no, hash: row.hash } : null, entry);
+            const res = await pool.query(
+                `INSERT INTO audit_entries (workspace_id, entry_no, recorded_at, actor_type, action, entity_type, details, hash)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+                 ON CONFLICT DO NOTHING`,
+                [ws, e.entryNo, e.recordedAt, e.actorType, e.action, e.entityType, e.details, e.hash],
+            );
+            if (res.rowCount === 1) return;
+            // Another process used this number first.
+            if (attempt === 5) throw new Error('Could not write the audit log');
+        }
+    }
+
+    async listAuditEntries(): Promise<AuditEntry[]> {
+        const { rows } = await this.getPool().query<AuditRow>('SELECT * FROM audit_entries WHERE workspace_id = $1 ORDER BY entry_no', [this.wsId()]);
+        return rows.map((r) => ({
+            entryNo: r.entry_no,
+            recordedAt: r.recorded_at,
+            actorType: r.actor_type as AuditEntry['actorType'],
+            action: r.action,
+            entityType: r.entity_type,
+            details: r.details,
+            hash: r.hash,
+        }));
     }
 
     async close(): Promise<void> {

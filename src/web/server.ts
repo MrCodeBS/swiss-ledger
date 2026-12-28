@@ -1,9 +1,12 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { basename, dirname, extname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { type AuditEntry, checkpointOf, parseCheckpoint } from '../audit/audit-log.ts';
+import { checkAuditLogWithCobol } from '../cobol/audit-check.ts';
 import { rollupStatementWithCobol } from '../cobol/client.ts';
+import { yearlyPremiumsWithCobol } from '../cobol/insurance.ts';
 import { parseCamt053Xml } from '../connectors/camt053-parser.ts';
 import { type CompanyRegister, ZefixRegister } from '../connectors/zefix.ts';
 import { createVaultRepository, rematchAllStoredDocuments, seedRepositoryFromFixtures } from '../db/factory.ts';
@@ -17,6 +20,8 @@ import { formatMinor, formatSwissMinor, parseDecimalToMinor } from '../domain/mo
 import { buildTaxYearExport, listExportYears } from '../export/tax-year.ts';
 import { normalizeIban } from '../domain/swiss-validators.ts';
 import type { BankId, Currency } from '../domain/types.ts';
+import { type InsurancePolicy, parsePolicyForm, type PolicyForm } from '../insurance/policy.ts';
+import { readPolicy } from '../insurance/policy-reader.ts';
 import { createAuth, isLoopbackHost } from './auth.ts';
 
 export interface SinghGlobalServerOptions {
@@ -60,6 +65,7 @@ function toSafeName(filename: string): string {
     return basename(filename).replace(/[^A-Za-z0-9._-]/g, '_');
 }
 
+const AUDIT_PAGE_SIZE = 200;
 const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
 
 function sendJson(res: ServerResponse, status: number, payload: unknown): void {
@@ -283,6 +289,24 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
         return result;
     }
 
+    async function savePolicy(id: string, form: PolicyForm, before: InsurancePolicy | null) {
+        const policy = parsePolicyForm(id, form);
+        if (policy.docAsn !== null && !(await repo.getDocumentByAsn(policy.docAsn))) {
+            throw new Error('Document not found');
+        }
+        await repo.savePolicy(policy);
+        const changed = (Object.keys(policy) as Array<keyof InsurancePolicy>).filter((key) => policy[key] !== before?.[key]);
+        if (!before || changed.length > 0) {
+            await repo.recordAudit({
+                actorType: 'user',
+                action: before ? 'update_policy' : 'add_policy',
+                entityType: 'insurance_policy',
+                metadata: { id, insurer: policy.insurer, ...(before ? { changed } : {}) },
+            });
+        }
+        return { policy: serializePolicy(policy) };
+    }
+
     let initPromise: Promise<void> | null = null;
     function ensureReady(): Promise<void> {
         if (!initPromise) {
@@ -413,6 +437,20 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
                 return;
             }
 
+            if (method === 'GET' && pathname === '/api/audit') {
+                const noted = url.searchParams.get('checkpoint');
+                const checkpoint = noted === null ? null : parseCheckpoint(noted);
+                const log = await repo.listAuditEntries();
+                const last = log.at(-1);
+                sendJson(res, 200, {
+                    total: log.length,
+                    checkpoint: last ? checkpointOf(last) : null,
+                    problems: checkAuditLogWithCobol(log, checkpoint).problems,
+                    entries: log.slice(-AUDIT_PAGE_SIZE).reverse().map(serializeAuditEntry),
+                });
+                return;
+            }
+
             const exportMatch = /^\/api\/export\/tax-year\/(\d{4})$/.exec(pathname);
             if (method === 'GET' && exportMatch) {
                 const result = await buildTaxYearExport(repo, Number(exportMatch[1]));
@@ -483,12 +521,18 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
                     tags: nextTags,
                     storagePath: newStoragePath,
                 });
-                await repo.recordAudit({
-                    actorType: 'user',
-                    action: 'update_document_metadata',
-                    entityType: 'document',
-                    metadata: { asn, docType: nextType, correspondent: nextSender },
-                });
+                const changes: Record<string, [unknown, unknown]> = {};
+                if (nextType !== existing.docType) changes.docType = [existing.docType, nextType];
+                if (nextSender !== existing.correspondent) changes.correspondent = [existing.correspondent, nextSender];
+                if (nextTags.join() !== existing.tags.join()) changes.tags = [existing.tags, nextTags];
+                if (Object.keys(changes).length > 0) {
+                    await repo.recordAudit({
+                        actorType: 'user',
+                        action: 'update_document_metadata',
+                        entityType: 'document',
+                        metadata: { asn, changes },
+                    });
+                }
 
                 // Existing results are kept, so a manual decision is never overwritten.
                 if (updated && nextType !== existing.docType) {
@@ -574,6 +618,53 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
                 return;
             }
 
+            if (method === 'GET' && pathname === '/api/insurance') {
+                const policies = await repo.listPolicies();
+                sendJson(res, 200, {
+                    policies: policies.map(serializePolicy),
+                    yearly: yearlyPremiumsWithCobol(policies).totals.map((t) => ({ currency: t.currency, amountSwiss: formatSwissMinor(t.amountMinor) })),
+                });
+                return;
+            }
+
+            if (method === 'POST' && pathname === '/api/insurance') {
+                sendJson(res, 201, await savePolicy(randomUUID(), await readJsonBody<PolicyForm>(req), null));
+                return;
+            }
+
+            // Values read from a document fill in the form. Only the user saves them.
+            const suggestionMatch = /^\/api\/insurance\/suggestion\/(\d{1,9})$/.exec(pathname);
+            if (method === 'GET' && suggestionMatch) {
+                const doc = await repo.getDocumentByAsn(Number(suggestionMatch[1]));
+                if (!doc || !existsSync(doc.sourceFile)) {
+                    sendJson(res, 404, { error: 'Document file not found' });
+                    return;
+                }
+                const text = await readDocumentText(readFileSync(doc.sourceFile), basename(doc.sourceFile));
+                sendJson(res, 200, {
+                    suggestion: serializePolicy({ ...readPolicy(text), id: '', docAsn: doc.asn, insurer: doc.correspondent }),
+                });
+                return;
+            }
+
+            const policyMatch = /^\/api\/insurance\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/.exec(pathname);
+            if (policyMatch && (method === 'PUT' || method === 'DELETE')) {
+                const id = policyMatch[1];
+                const policy = (await repo.listPolicies()).find((p) => p.id === id);
+                if (!policy) {
+                    sendJson(res, 404, { error: 'Policy not found' });
+                    return;
+                }
+                if (method === 'PUT') {
+                    sendJson(res, 200, await savePolicy(id, await readJsonBody<PolicyForm>(req), policy));
+                    return;
+                }
+                await repo.deletePolicy(id);
+                await repo.recordAudit({ actorType: 'user', action: 'delete_policy', entityType: 'insurance_policy', metadata: { id, insurer: policy.insurer } });
+                sendJson(res, 200, { deleted: true });
+                return;
+            }
+
             const triageMatch = /^\/api\/triage\/([A-Za-z0-9_-]+)$/.exec(pathname);
             if (method === 'POST' && triageMatch) {
                 const invoiceId = triageMatch[1];
@@ -583,6 +674,7 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
                     return;
                 }
 
+                const before = (await repo.listInvoiceDecisions()).find((c) => c.invoiceId === invoiceId);
                 const updated = await repo.updateInvoiceDecision(invoiceId, body.decision);
                 if (!updated) {
                     sendJson(res, 404, { error: 'Invoice not found' });
@@ -593,7 +685,7 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
                     actorType: 'user',
                     action: 'override_invoice_decision',
                     entityType: 'invoice_decision',
-                    metadata: { invoiceId, decision: body.decision },
+                    metadata: { invoiceId, from: before?.decision, to: body.decision },
                 });
 
                 sendJson(res, 200, {
@@ -631,6 +723,28 @@ function serializeCheck(c: StoredInvoiceCheck) {
         unchecked: c.unchecked,
         registerStatus: c.registerStatus,
         registerName: c.registerName,
+    };
+}
+
+function serializeAuditEntry({ hash: _hash, details, ...entry }: AuditEntry) {
+    let parsed: unknown;
+    try {
+        parsed = JSON.parse(details);
+    } catch {
+        // Someone altered the entry. Show what is left of it.
+        parsed = { text: details };
+    }
+    return { ...entry, details: parsed };
+}
+
+function serializePolicy(p: InsurancePolicy) {
+    const { deductibleMinor, premiumMinor, ...rest } = p;
+    return {
+        ...rest,
+        deductible: deductibleMinor === null ? null : formatMinor(deductibleMinor),
+        deductibleSwiss: deductibleMinor === null ? null : formatSwissMinor(deductibleMinor),
+        premium: premiumMinor === null ? null : formatMinor(premiumMinor),
+        premiumSwiss: premiumMinor === null ? null : formatSwissMinor(premiumMinor),
     };
 }
 
