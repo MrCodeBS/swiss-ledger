@@ -817,3 +817,26 @@ dialog::backdrop {
         align-items: flex-start;
     }
 }
+
+.history-status,
+.history-note {
+    margin: 0 0 12px;
+    font-size: 0.85rem;
+}
+
+.history-note {
+    max-width: 70ch;
+    color: var(--ink-2);
+}
+
+.checkpoint {
+    display: block;
+    margin-bottom: 16px;
+    font-size: 0.75rem;
+    overflow-wrap: anywhere;
+    user-select: all;
+}
+
+.history-details {
+    overflow-wrap: anywhere;
+}

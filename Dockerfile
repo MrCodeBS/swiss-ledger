@@ -30,6 +30,7 @@ COPY --from=cobol-builder /usr/local/bin/dms_catalog /usr/local/bin/dms_catalog
 COPY --from=cobol-builder /usr/local/bin/doc_classify /usr/local/bin/doc_classify
 COPY --from=cobol-builder /usr/local/bin/insurance_calc /usr/local/bin/insurance_calc
 COPY --from=cobol-builder /usr/local/bin/tax_year /usr/local/bin/tax_year
+COPY --from=cobol-builder /usr/local/bin/audit_check /usr/local/bin/audit_check
 
 COPY package.json package-lock.json tsconfig.json ./
 RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund

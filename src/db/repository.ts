@@ -1,3 +1,4 @@
+import type { AuditEntry } from '../audit/audit-log.ts';
 import type { DmsDocType, DmsDocument, DmsTransactionLink } from '../dms/vault.ts';
 import type { ExtractedInvoice, InvoiceDecision, RegisterStatus, TriageReason, UncheckedField } from '../domain/invoice-triage.ts';
 import type { BankId, Currency, NormalizedTransaction, ParsedStatement } from '../domain/types.ts';
@@ -89,6 +90,7 @@ export interface VaultRepository {
     savePolicy(policy: InsurancePolicy): Promise<void>;
     deletePolicy(id: string): Promise<boolean>;
     recordAudit(entry: RepositoryAuditEntry): Promise<void>;
-    listAuditCount(): Promise<number>;
+    /** Oldest first. */
+    listAuditEntries(): Promise<AuditEntry[]>;
     close(): Promise<void>;
 }

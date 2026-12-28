@@ -216,4 +216,33 @@ for bad in 'TX|1|2026-03-01|BOOKED|DBIT|CH93|CHF|50.00|0' $'YEAR|2026\nTX|1|2026
     fi
 done
 
+# Audit log: numbers without gaps, checksums that match, and an optional checkpoint.
+hash_a="$(printf 'a%.0s' {1..64})"
+hash_b="$(printf 'b%.0s' {1..64})"
+check_audit() {
+    local got rc=0
+    got="$(printf '%s\n' "$1" | "$BIN_DIR/audit_check")" || rc=$?
+    [ "$got" = "$2" ] && [ "$rc" -eq "$3" ] || { echo "Audit check: expected RC=$3 and $2, got RC=$rc and $got" >&2; exit 1; }
+}
+check_audit "ENTRY|1|$hash_a|$hash_a
+ENTRY|2|$hash_b|$hash_b" 'END|2|0' 0
+check_audit "CHECKPOINT|2|$hash_b
+ENTRY|1|$hash_a|$hash_a
+ENTRY|2|$hash_b|$hash_b" 'END|2|0' 0
+check_audit "ENTRY|1|$hash_a|$hash_b
+ENTRY|4|$hash_a|$hash_b
+ENTRY|5|$hash_a|$hash_a" 'PROBLEM|1|CHANGED
+PROBLEM|4|GAP
+END|3|2' 4
+check_audit "CHECKPOINT|2|$hash_b
+ENTRY|1|$hash_a|$hash_a
+ENTRY|2|$hash_a|$hash_a" 'PROBLEM|2|CHECKPOINT
+END|2|1' 4
+check_audit "CHECKPOINT|9|$hash_b" 'PROBLEM|9|CHECKPOINT
+END|0|1' 4
+check_audit '' 'END|0|0' 0
+check_audit "ENTRY|x|$hash_a|$hash_a" 'ERROR|NUMBER' 8
+check_audit "ENTRY|1|$hash_a|" 'ERROR|CHECKSUM' 8
+check_audit "OTHER|1" 'ERROR|UNKNOWN_LINE' 8
+
 echo "cobol-ledger tests passed"

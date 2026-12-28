@@ -16,6 +16,7 @@ build:
 	$(COBC) $(COBOL_FLAGS) -o $(BIN_DIR)/doc_classify src/doc_classify.cbl
 	$(COBC) $(COBOL_FLAGS) -o $(BIN_DIR)/insurance_calc src/insurance_calc.cbl
 	$(COBC) $(COBOL_FLAGS) -o $(BIN_DIR)/tax_year src/tax_year.cbl
+	$(COBC) $(COBOL_FLAGS) -o $(BIN_DIR)/audit_check src/audit_check.cbl
 
 install: build
 	install -m 0755 $(BIN_DIR)/qr_mod10 /usr/local/bin/qr_mod10
@@ -26,6 +27,7 @@ install: build
 	install -m 0755 $(BIN_DIR)/doc_classify /usr/local/bin/doc_classify
 	install -m 0755 $(BIN_DIR)/insurance_calc /usr/local/bin/insurance_calc
 	install -m 0755 $(BIN_DIR)/tax_year /usr/local/bin/tax_year
+	install -m 0755 $(BIN_DIR)/audit_check /usr/local/bin/audit_check
 
 test: build
 	bash test/run_tests.sh
