@@ -30,6 +30,9 @@ if ! command -v pdftotext >/dev/null 2>&1 || ! command -v tesseract >/dev/null 2
         poppler-utils tesseract-ocr tesseract-ocr-eng tesseract-ocr-deu tesseract-ocr-fra tesseract-ocr-ita
 fi
 
+echo "Installing the QR code reader and database driver..."
+npm --prefix "$REPO_DIR" ci --ignore-scripts --no-audit --no-fund
+
 echo "Building native ARM64 COBOL binaries..."
 make -C "$COBOL_DIR" clean build test
 

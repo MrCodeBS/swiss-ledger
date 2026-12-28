@@ -11,14 +11,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install GnuCOBOL and make
+      - name: Install GnuCOBOL, make and PDF tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gnucobol make
+          sudo apt-get install -y --no-install-recommends gnucobol make poppler-utils
 
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
+
+      - name: Install the QR code reader
+        run: npm ci --ignore-scripts
 
       - name: Compile and test GnuCOBOL binaries
         run: make -C services/cobol-ledger build test

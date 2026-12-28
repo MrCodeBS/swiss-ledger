@@ -9,7 +9,7 @@ import { type CompanyRegister, ZefixRegister } from '../connectors/zefix.ts';
 import { createVaultRepository, rematchAllStoredDocuments, seedRepositoryFromFixtures } from '../db/factory.ts';
 import type { DocumentSort, StoredInvoiceCheck, VaultRepository } from '../db/repository.ts';
 import { buildSortedArchivePath, classifyAndExtractDocument, isValidIsoDate } from '../dms/classifier.ts';
-import { extractTextFromFile } from '../dms/extractor.ts';
+import { readDocumentText } from '../dms/qr-image-reader.ts';
 import { checkInvoiceDocument } from '../dms/invoice-check.ts';
 import { DMS_DOC_TYPES, type DmsDocType, type DmsDocument } from '../dms/vault.ts';
 import { formatMinor, formatSwissMinor, parseDecimalToMinor } from '../domain/money.ts';
@@ -149,7 +149,7 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
 
     async function checkStoredDocument(doc: DmsDocument): Promise<StoredInvoiceCheck | null> {
         if (!existsSync(doc.sourceFile)) return null;
-        const text = extractTextFromFile(readFileSync(doc.sourceFile), basename(doc.sourceFile));
+        const text = await readDocumentText(readFileSync(doc.sourceFile), basename(doc.sourceFile));
         return checkInvoiceDocument(repo, doc, text, companyRegister);
     }
 
@@ -407,7 +407,7 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
 
                 const safeName = basename(body.filename ?? 'upload.pdf').replace(/[^A-Za-z0-9._-]/g, '_');
                 const sha256 = createHash('sha256').update(rawBytes).digest('hex');
-                const extractedText = extractTextFromFile(rawBytes, safeName);
+                const extractedText = await readDocumentText(rawBytes, safeName);
                 const classified = classifyAndExtractDocument({
                     filename: safeName,
                     text: extractedText,
