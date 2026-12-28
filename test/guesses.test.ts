@@ -79,6 +79,13 @@ test('a date of birth is not the date of the document', () => {
     }
 });
 
+test('a salary certificate is dated by its year, not by the birthday next to the AHV number', () => {
+    for (const label of ['N.AVS\n', 'AHV-Nr. 756.1234.5678.97\n', 'No AVS: ']) {
+        const result = classify(`Lohnausweis\n${label}12.03.2004\n01.01.2025\n31.12.2025\nMuster AG`);
+        assert.deepEqual([result.date, result.docType], ['2025-01-01', 'TAX'], label);
+    }
+});
+
 test('says which details are only guesses', () => {
     assert.deepEqual(classify('', 'Statuten Muster.pdf').guessed, ['sender', 'date']);
     assert.deepEqual(classify('Guten Tag\n03.02.2026', 'brief.txt').guessed, ['sender']);

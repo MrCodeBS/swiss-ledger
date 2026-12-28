@@ -98,7 +98,7 @@ export function findDate(combined: string): string | null {
 }
 
 const BIRTH_DATE =
-    /(?:\bgeb\.|\bgeboren(?:\s+am)?|geburtsdatum|\bborn(?:\s+on)?|date of birth)[\s:]*(?:\d{4}-\d{2}-\d{2}|\d{1,2}\.\s?(?:\d{1,2}\.|\p{L}{3,9})\s?\d{4})/giu;
+    /(?:\bgeb\.|\bgeboren(?:\s+am)?|geburtsdatum|\bborn(?:\s+on)?|date of birth|\b(?:ahv[-\s]?(?:nr|nummer)|n[or°]?\.?\s?avs)\.?(?:[\s:]*756[.\d]{10,13})?)[\s:]*(?:\d{4}-\d{2}-\d{2}|\d{1,2}\.\s?(?:\d{1,2}\.|\p{L}{3,9})\s?\d{4})/giu;
 
 function detectDate(combined: string): string | null {
     return findDate(combined.replace(BIRTH_DATE, ' '));
