@@ -1,10 +1,12 @@
 import type { DmsDocStatus, DmsDocType, DmsDocument, DmsTransactionLink } from '../dms/vault.ts';
 import type { ExtractedInvoice, InvoiceDecision, RegisterStatus, TriageReason, UncheckedField } from '../domain/invoice-triage.ts';
 import type { BankId, Currency, NormalizedTransaction, ParsedStatement } from '../domain/types.ts';
+import { filterDocuments, findSnippet, foldForSearch, parseSearchTerms, toStoredText } from './document-search.ts';
 import type {
     DocumentInsertResult,
     DocumentMetadataPatch,
     DocumentSearchOptions,
+    DocumentSearchResult,
     RepositoryAuditEntry,
     StatementUpsertResult,
     StoredAccount,
@@ -66,6 +68,16 @@ export class PostgresVaultRepository implements VaultRepository {
                 ADD COLUMN IF NOT EXISTS unchecked TEXT NOT NULL DEFAULT '',
                 ADD COLUMN IF NOT EXISTS register_status TEXT,
                 ADD COLUMN IF NOT EXISTS register_name TEXT`,
+        );
+
+        await this.pool.query(
+            `CREATE TABLE IF NOT EXISTS document_texts (
+                workspace_id UUID NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+                doc_asn INTEGER NOT NULL,
+                full_text TEXT NOT NULL,
+                search_text TEXT NOT NULL,
+                PRIMARY KEY (workspace_id, doc_asn)
+            )`,
         );
 
         const ws = await this.pool.query<{ id: string }>(
@@ -380,10 +392,7 @@ export class PostgresVaultRepository implements VaultRepository {
         return { insertedCount, duplicatesSkipped, documents: resultingDocs };
     }
 
-    async searchDocuments(
-        query: string,
-        options: DocumentSearchOptions = {},
-    ): Promise<{ documents: DmsDocument[]; totalMinor: bigint }> {
+    async searchDocuments(query: string, options: DocumentSearchOptions = {}): Promise<DocumentSearchResult> {
         const pool = this.getPool();
         const ws = this.wsId();
         const res = await pool.query<PgDocRow>(
@@ -392,46 +401,54 @@ export class PostgresVaultRepository implements VaultRepository {
              ORDER BY d.asn ASC`,
             [ws],
         );
+        const terms = parseSearchTerms(query);
 
-        const all = res.rows.map(pgRowToDmsDoc);
-        const qUpper = query.trim().toUpperCase();
-        const catUpper = (options.category ?? '').trim().toUpperCase();
-        let documents = all.filter((doc) => {
-            if (catUpper && catUpper !== 'ALL' && doc.docType.toUpperCase() !== catUpper) {
-                return false;
-            }
-            if (!qUpper || qUpper === '*') {
-                return true;
-            }
-            const compact = doc.date.replaceAll('-', '');
-            const haystack = [
-                doc.correspondent,
-                doc.docType,
-                doc.tags.join(','),
-                doc.qrrReference ?? '',
-                doc.iban ?? '',
-                doc.date,
-                compact,
-                doc.excerpt ?? '',
-            ]
-                .join(' ')
-                .toUpperCase();
-            return haystack.includes(qUpper);
-        });
-
-        const sort = options.sort ?? 'newest';
-        documents = [...documents].sort((a, b) => {
-            if (sort === 'sender') return a.correspondent.localeCompare(b.correspondent);
-            if (sort === 'category') return a.docType.localeCompare(b.docType) || b.date.localeCompare(a.date);
-            if (sort === 'amount') return b.amountMinor > a.amountMinor ? 1 : b.amountMinor < a.amountMinor ? -1 : 0;
-            return b.date.localeCompare(a.date) || b.asn - a.asn;
-        });
-
-        let totalMinor = 0n;
-        for (const doc of documents) {
-            totalMinor += doc.amountMinor;
+        const textHits = new Map<string, Set<number>>();
+        for (const term of terms) {
+            const hits = await pool.query<{ doc_asn: number }>(
+                'SELECT doc_asn FROM document_texts WHERE workspace_id = $1 AND strpos(search_text, $2) > 0',
+                [ws, term],
+            );
+            textHits.set(term, new Set(hits.rows.map((r) => r.doc_asn)));
         }
-        return { documents, totalMinor };
+        const found = filterDocuments(res.rows.map(pgRowToDmsDoc), terms, textHits, options);
+
+        const snippets = new Map<number, string>();
+        for (const { asn } of found.documents) {
+            const matching = terms.filter((term) => textHits.get(term)?.has(asn));
+            const text = matching.length > 0 ? await this.getDocumentText(asn) : null;
+            const snippet = text && findSnippet(text, matching);
+            if (snippet) snippets.set(asn, snippet);
+        }
+        return { ...found, snippets };
+    }
+
+    async saveDocumentText(asn: number, text: string): Promise<void> {
+        const stored = toStoredText(text);
+        await this.getPool().query(
+            `INSERT INTO document_texts (workspace_id, doc_asn, full_text, search_text) VALUES ($1, $2, $3, $4)
+             ON CONFLICT (workspace_id, doc_asn) DO UPDATE SET full_text = EXCLUDED.full_text, search_text = EXCLUDED.search_text`,
+            [this.wsId(), asn, stored, foldForSearch(stored)],
+        );
+    }
+
+    async getDocumentText(asn: number): Promise<string | null> {
+        const res = await this.getPool().query<{ full_text: string }>(
+            'SELECT full_text FROM document_texts WHERE workspace_id = $1 AND doc_asn = $2',
+            [this.wsId(), asn],
+        );
+        return res.rows[0]?.full_text ?? null;
+    }
+
+    async listDocumentsWithoutText(): Promise<DmsDocument[]> {
+        const res = await this.getPool().query<PgDocRow>(
+            `${SELECT_DOCUMENT}
+             WHERE d.workspace_id = $1
+               AND NOT EXISTS (SELECT 1 FROM document_texts t WHERE t.workspace_id = d.workspace_id AND t.doc_asn = d.asn)
+             ORDER BY d.asn DESC`,
+            [this.wsId()],
+        );
+        return res.rows.map(pgRowToDmsDoc);
     }
 
     async updateDocumentMetadata(asn: number, patch: DocumentMetadataPatch): Promise<DmsDocument | null> {
@@ -449,10 +466,21 @@ export class PostgresVaultRepository implements VaultRepository {
 
         const updated = await pool.query<{ id: string }>(
             `UPDATE documents
-             SET correspondent_id = $1, document_type_id = $2, title = $3, archive_pdfa_path = $4
-             WHERE workspace_id = $5 AND asn = $6
+             SET correspondent_id = $1, document_type_id = $2, title = $3, archive_pdfa_path = $4,
+                 due_date = $5, qr_currency = $6, qr_amount_minor = $7
+             WHERE workspace_id = $8 AND asn = $9
              RETURNING id`,
-            [corrId, typeId, nextSender, nextPath, ws, asn],
+            [
+                corrId,
+                typeId,
+                nextSender,
+                nextPath,
+                patch.date ?? existing.date,
+                patch.currency ?? existing.currency,
+                (patch.amountMinor ?? existing.amountMinor).toString(),
+                ws,
+                asn,
+            ],
         );
 
         if (patch.tags && updated.rows.length > 0) {
@@ -530,6 +558,13 @@ export class PostgresVaultRepository implements VaultRepository {
                 [ws, docRes.rows[0].id, txRes.rows[0].id, strategyDb, link.confidence],
             );
         }
+    }
+
+    async removeLinks(asn: number): Promise<void> {
+        await this.getPool().query(
+            'DELETE FROM document_transaction_links WHERE document_id IN (SELECT id FROM documents WHERE workspace_id = $1 AND asn = $2)',
+            [this.wsId(), asn],
+        );
     }
 
     async listLinks(): Promise<StoredLink[]> {

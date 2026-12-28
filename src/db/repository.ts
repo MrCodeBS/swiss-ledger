@@ -9,9 +9,19 @@ export interface DocumentSearchOptions {
     sort?: DocumentSort;
 }
 
+export interface DocumentSearchResult {
+    documents: DmsDocument[];
+    totalMinor: bigint;
+    /** The matching line of text, by document number. */
+    snippets: Map<number, string>;
+}
+
 export interface DocumentMetadataPatch {
     docType?: DmsDocType;
     correspondent?: string;
+    date?: string;
+    currency?: Currency;
+    amountMinor?: bigint;
     tags?: string[];
     storagePath?: string;
 }
@@ -74,11 +84,16 @@ export interface VaultRepository {
     listAccounts(): Promise<StoredAccount[]>;
     listTransactions(): Promise<NormalizedTransaction[]>;
     insertDocuments(docs: readonly DmsDocument[]): Promise<DocumentInsertResult>;
-    searchDocuments(query: string, options?: DocumentSearchOptions): Promise<{ documents: DmsDocument[]; totalMinor: bigint }>;
+    searchDocuments(query: string, options?: DocumentSearchOptions): Promise<DocumentSearchResult>;
     getDocumentByAsn(asn: number): Promise<DmsDocument | null>;
     updateDocumentMetadata(asn: number, patch: DocumentMetadataPatch): Promise<DmsDocument | null>;
+    saveDocumentText(asn: number, text: string): Promise<void>;
+    /** Null when the document has not been read yet. */
+    getDocumentText(asn: number): Promise<string | null>;
+    listDocumentsWithoutText(): Promise<DmsDocument[]>;
     listCategoryCounts(): Promise<Record<string, number>>;
     saveLinks(links: readonly DmsTransactionLink[]): Promise<void>;
+    removeLinks(asn: number): Promise<void>;
     listLinks(): Promise<StoredLink[]>;
     upsertInvoiceDecisions(invoices: readonly ExtractedInvoice[], decisions: readonly InvoiceDecision[]): Promise<void>;
     listInvoiceDecisions(): Promise<StoredInvoiceCheck[]>;

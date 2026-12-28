@@ -109,7 +109,7 @@ async function readQrBillFromPdf(pdf: Buffer): Promise<string | null> {
 
 /** The text of a document, followed by the content of its QR-bill if it has one. */
 export async function readDocumentText(rawBytes: Buffer, filename: string): Promise<string> {
-    const text = extractTextFromFile(rawBytes, filename);
+    const text = await extractTextFromFile(rawBytes, filename);
     if (findEmbeddedQrBillPayload(text)) return text;
 
     const ext = extname(filename).toLowerCase();

@@ -11,10 +11,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install GnuCOBOL, make and PDF tools
+      - name: Install GnuCOBOL, make, PDF tools and text recognition
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gnucobol make poppler-utils
+          sudo apt-get install -y --no-install-recommends gnucobol make poppler-utils fonts-dejavu-core \
+            tesseract-ocr tesseract-ocr-osd tesseract-ocr-deu tesseract-ocr-fra tesseract-ocr-ita
 
       - uses: actions/setup-node@v4
         with:
@@ -66,6 +67,7 @@ jobs:
           psql -h 127.0.0.1 -U singhglobal -d singhglobal -v ON_ERROR_STOP=1 -f db/migrations/001_init.sql
           psql -h 127.0.0.1 -U singhglobal -d singhglobal -v ON_ERROR_STOP=1 -f db/migrations/002_invoice_decisions.sql
           psql -h 127.0.0.1 -U singhglobal -d singhglobal -v ON_ERROR_STOP=1 -f db/migrations/003_invoice_register_check.sql
+          psql -h 127.0.0.1 -U singhglobal -d singhglobal -v ON_ERROR_STOP=1 -f db/migrations/005_document_texts.sql
 
       - name: Install pg driver and run repository tests
         env:

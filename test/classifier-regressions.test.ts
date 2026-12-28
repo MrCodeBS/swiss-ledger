@@ -145,20 +145,20 @@ test('COBOL and TypeScript engines agree', { skip: !existsSync(cobolBin) && 'doc
     }
 });
 
-test('reads PDF strings with nested brackets and kerning gaps', () => {
-    const text = extractTextFromFile(pdf('BT [(Rech)-20(nung)-300(Mai \\(2026\\))] TJ (Total (inkl.) 5]) Tj ET'), 'a.pdf');
+test('reads PDF strings with nested brackets and kerning gaps', async () => {
+    const text = await extractTextFromFile(pdf('BT [(Rech)-20(nung)-300(Mai \\(2026\\))] TJ (Total (inkl.) 5]) Tj ET'), 'a.pdf');
     assert.equal(text, 'Rechnung Mai (2026)\nTotal (inkl.) 5]');
 });
 
-test('does not accept glyph codes as readable PDF text', () => {
+test('does not accept glyph codes as readable PDF text', async () => {
     assert.equal(looksReadable('\u0000&\u0000\'\u0000(\u0000)'), false);
     assert.equal(looksReadable('!"#$ %&\'( )*+,'), false);
     assert.equal(looksReadable("Prämienrechnung CHF 1'234.50"), true);
-    const text = extractTextFromFile(pdf('BT <00260027002800290030> Tj ET'), 'a.pdf');
+    const text = await extractTextFromFile(pdf('BT <00260027002800290030> Tj ET'), 'a.pdf');
     assert.ok(text === '' || looksReadable(text));
 });
 
-test('hostile PDFs are handled quickly and within the memory limit', () => {
+test('hostile PDFs are handled quickly and within the memory limit', async () => {
     const inputs = [
         pdf('['.repeat(4_000_000)),
         pdf('<'.repeat(4_000_000)),
@@ -168,7 +168,7 @@ test('hostile PDFs are handled quickly and within the memory limit', () => {
     ];
     for (const input of inputs) {
         const started = performance.now();
-        assert.equal(extractTextFromFile(input, 'a.pdf'), '');
+        assert.equal(await extractTextFromFile(input, 'a.pdf'), '');
         // The old regex scanner was quadratic on the first input; the
         // allowance covers pdftotext and pdftoppm start-up on slow machines.
         assert.ok(performance.now() - started < 10_000);

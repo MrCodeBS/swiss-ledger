@@ -92,8 +92,8 @@
                         <div class="mono" id="dms-summary" style="font-size: 0.78rem; color: var(--ink-2); margin-top: 4px;"></div>
                     </div>
                     <form class="search-form" id="dms-search-form">
-                        <input type="text" id="dms-query" aria-label="Search documents" placeholder="Search sender, tags, text..." />
-                        <button type="submit">Filter</button>
+                        <input type="text" id="dms-query" aria-label="Search documents" placeholder="Search all text, sender, amount..." />
+                        <button type="submit">Search</button>
                     </form>
                 </div>
 
@@ -129,6 +129,7 @@
                                 <th scope="col">Tags</th>
                                 <th scope="col" class="num">Amount</th>
                                 <th scope="col">File</th>
+                                <th scope="col">Action</th>
                             </tr>
                         </thead>
                         <tbody id="dms-tbody"></tbody>
@@ -269,6 +270,53 @@
             <div class="dialog-foot">
                 <button type="button" class="btn" id="cancel-upload-btn">Cancel</button>
                 <button type="submit" class="btn btn-primary" id="submit-upload-btn">Save</button>
+            </div>
+        </form>
+    </dialog>
+
+    <dialog id="edit-dialog" aria-labelledby="edit-dialog-title">
+        <div class="dialog-head">
+            <h2 id="edit-dialog-title">Edit Document</h2>
+            <button type="button" class="btn" id="close-edit-btn">Close</button>
+        </div>
+        <form id="edit-form">
+            <div class="dialog-body">
+                <div class="field-row">
+                    <div class="field">
+                        <label for="edit-type">Category</label>
+                        <select id="edit-type"></select>
+                    </div>
+                    <div class="field">
+                        <label for="edit-date">Date</label>
+                        <input type="date" id="edit-date" required />
+                    </div>
+                </div>
+                <div class="field">
+                    <label for="edit-sender">Sender</label>
+                    <input type="text" id="edit-sender" required maxlength="80" />
+                </div>
+                <div class="field-row">
+                    <div class="field">
+                        <label for="edit-amount">Amount</label>
+                        <input type="text" id="edit-amount" inputmode="decimal" required />
+                    </div>
+                    <div class="field">
+                        <label for="edit-currency">Currency</label>
+                        <select id="edit-currency"><option>CHF</option><option>EUR</option><option>USD</option></select>
+                    </div>
+                </div>
+                <div class="field">
+                    <label for="edit-tags">Tags</label>
+                    <input type="text" id="edit-tags" placeholder="e.g. important, zurich" />
+                </div>
+                <details id="edit-text">
+                    <summary>Text read from this document</summary>
+                    <pre class="document-text" id="edit-text-content" tabindex="0"></pre>
+                </details>
+                <div class="upload-msg" id="edit-status" role="status" aria-live="polite"></div>
+            </div>
+            <div class="dialog-foot">
+                <button type="submit" class="btn btn-primary" id="save-edit-btn">Save</button>
             </div>
         </form>
     </dialog>
@@ -600,7 +648,9 @@
                 tr.appendChild(el('td', '', undefined, 'Category')).appendChild(
                     el('span', 'badge', CATEGORY_LABELS[doc.docType] || doc.docType),
                 );
-                tr.appendChild(el('td', '', doc.correspondent, 'Sender'));
+                const sender = el('div', 'check-note', doc.correspondent);
+                if (doc.snippet) sender.appendChild(el('small', '', doc.snippet));
+                tr.appendChild(el('td', '', undefined, 'Sender')).appendChild(sender);
                 tr.appendChild(el('td', 'mono', doc.qrrReference ? doc.qrrReference.slice(0, 16) + '...' : (doc.iban || '—'), 'Reference'));
                 tr.appendChild(el('td', 'mono', (doc.tags || []).join(', '), 'Tags'));
                 tr.appendChild(el('td', 'num', `${doc.currency} ${doc.amountSwiss || doc.amountFormatted}`, 'Amount'));
@@ -612,9 +662,76 @@
                 link.rel = 'noopener';
                 fileTd.appendChild(link);
                 tr.appendChild(fileTd);
+
+                const editBtn = el('button', 'btn btn-sm', 'Edit');
+                editBtn.type = 'button';
+                editBtn.setAttribute('aria-label', `Edit ${doc.correspondent}, ${doc.date}`);
+                editBtn.addEventListener('click', () => openEdit(doc));
+                tr.appendChild(el('td', '', undefined, 'Action')).appendChild(editBtn);
                 tbody.appendChild(tr);
             }
         }
+
+        const editDialog = document.getElementById('edit-dialog');
+        const editText = document.getElementById('edit-text');
+        const editStatus = document.getElementById('edit-status');
+        let editedAsn = null;
+
+        document.getElementById('edit-type').append(
+            ...Object.entries(CATEGORY_LABELS).filter(([value]) => value !== 'ALL').map(([value, label]) => new Option(label, value)),
+        );
+
+        function openEdit(doc) {
+            editedAsn = doc.asn;
+            editStatus.textContent = '';
+            editText.open = false;
+            document.getElementById('edit-type').value = doc.docType;
+            document.getElementById('edit-date').value = doc.date;
+            document.getElementById('edit-sender').value = doc.correspondent;
+            document.getElementById('edit-amount').value = doc.amountFormatted;
+            document.getElementById('edit-currency').value = doc.currency;
+            document.getElementById('edit-tags').value = (doc.tags || []).join(', ');
+            editDialog.showModal();
+        }
+
+        editText.addEventListener('toggle', async () => {
+            if (!editText.open) return;
+            const asn = editedAsn;
+            const content = document.getElementById('edit-text-content');
+            content.textContent = 'Loading...';
+            const res = await api(`/api/documents/${asn}/text`);
+            const data = await res.json();
+            if (asn === editedAsn) content.textContent = res.ok ? data.text || 'No text was found.' : data.error;
+        });
+
+        document.getElementById('close-edit-btn').addEventListener('click', () => editDialog.close());
+        document.getElementById('edit-form').addEventListener('submit', async (ev) => {
+            ev.preventDefault();
+            const saveBtn = document.getElementById('save-edit-btn');
+            saveBtn.disabled = true;
+            try {
+                const res = await api(`/api/documents/${editedAsn}`, {
+                    method: 'PATCH',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        docType: document.getElementById('edit-type').value,
+                        date: document.getElementById('edit-date').value,
+                        correspondent: document.getElementById('edit-sender').value,
+                        amount: document.getElementById('edit-amount').value,
+                        currency: document.getElementById('edit-currency').value,
+                        tags: document.getElementById('edit-tags').value,
+                    }),
+                });
+                const data = await res.json();
+                if (!res.ok) throw new Error(data.error || 'Not saved');
+                editDialog.close();
+                await loadOverview();
+            } catch (err) {
+                editStatus.textContent = err instanceof Error ? err.message : 'Not saved';
+            } finally {
+                saveBtn.disabled = false;
+            }
+        });
 
         async function refreshDocuments() {
             const params = new URLSearchParams({
