@@ -33,6 +33,13 @@ cat "$WORK/upload.json"; echo
 grep -q '"asn":1,' "$WORK/upload.json" || { echo "FAIL: expected the first document in an empty archive" >&2; exit 1; }
 grep -q '"decision":"PAY"' "$WORK/upload.json" || { echo "FAIL: the invoice check did not approve the invoice" >&2; exit 1; }
 
+echo "Uploading a PDF with a QR code..."
+printf '{"filename":"qr-invoice.pdf","contentBase64":"%s"}' "$(base64 -w0 test/files/qr-invoice.pdf)" > "$WORK/body.json"
+curl -fsS -b "$WORK/cookies" -H 'Content-Type: application/json' --data-binary "@$WORK/body.json" "$BASE/api/upload/document" > "$WORK/qr.json"
+cat "$WORK/qr.json"; echo
+# Fields that could not be read are listed under "unchecked".
+grep -q '"unchecked":\[' "$WORK/qr.json" && ! grep -q '"unchecked":\[[^]]*"QR"' "$WORK/qr.json" || { echo "FAIL: the QR code in the PDF was not read" >&2; exit 1; }
+
 echo "Replacing the app container..."
 docker compose up -d --force-recreate --no-deps --wait --wait-timeout 120 app
 login

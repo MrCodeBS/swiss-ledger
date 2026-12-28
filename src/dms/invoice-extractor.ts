@@ -1,6 +1,6 @@
 import type { ExtractedInvoice, UncheckedField } from '../domain/invoice-triage.ts';
 import { normalizeIban, normalizeSwissUid, validateIbanMod97 } from '../domain/swiss-validators.ts';
-import { amountOnLine, detectAmount, detectIban, findDate } from './classifier.ts';
+import { amountOnLine, detectAmount, detectIban, detectTotal, findDate } from './classifier.ts';
 import { findEmbeddedQrBillPayload } from './extractor.ts';
 import { parseSwissQrBillPayload, type SwissQrBillPayload } from './qr-bill-parser.ts';
 import type { DmsDocument } from './vault.ts';
@@ -112,7 +112,12 @@ export function readInvoice(doc: DmsDocument, text: string, overrides: InvoiceOv
     const unchecked: UncheckedField[] = [];
 
     // The QR code and the printed text are read separately, so the engine can compare them.
-    const printedTotal = detectAmount(printed);
+    let printedTotal = detectTotal(printed);
+    if (!printedTotal) {
+        // Without a "total" line, the QR amount beats the largest number if it is printed too.
+        const qrAmountPrinted = qr !== null && lines.some((l) => amountOnLine(l, 'CHF')?.amountMinor === qr.amountMinor);
+        printedTotal = qrAmountPrinted ? qr : detectAmount(printed);
+    }
     const totalMinor =
         overrides.totalMinor ??
         (printedTotal.amountMinor > 0n ? printedTotal.amountMinor : (qr?.amountMinor ?? doc.amountMinor));

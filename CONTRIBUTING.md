@@ -1,6 +1,6 @@
 # Contributing
 
-1. Install Node.js 22.18 or newer. The default setup has no other dependencies.
+1. Install Node.js 22.18 or newer and run `npm install`.
 2. Run `npm run demo` to try the app and `npm test` to run the tests.
 3. Open an issue before starting a large change.
 

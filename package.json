@@ -18,5 +18,8 @@
   },
   "optionalDependencies": {
     "pg": "^8.16.0"
+  },
+  "dependencies": {
+    "zxing-wasm": "3.1.9"
   }
 }

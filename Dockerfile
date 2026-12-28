@@ -29,8 +29,8 @@ COPY --from=cobol-builder /usr/local/bin/invoice_triage /usr/local/bin/invoice_t
 COPY --from=cobol-builder /usr/local/bin/dms_catalog /usr/local/bin/dms_catalog
 COPY --from=cobol-builder /usr/local/bin/doc_classify /usr/local/bin/doc_classify
 
-COPY package.json tsconfig.json ./
-RUN npm install --omit=dev --no-audit --no-fund
+COPY package.json package-lock.json tsconfig.json ./
+RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund
 COPY src ./src
 COPY public ./public
 COPY assets ./assets

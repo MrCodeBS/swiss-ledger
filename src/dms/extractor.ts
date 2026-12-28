@@ -197,7 +197,7 @@ function tryExternalPdfOrOcr(rawBytes: Buffer, ext: string): string {
             return ocrImage(filePath);
         }
 
-        const text = runTool('pdftotext', ['-layout', filePath, '-'], 8000);
+        const text = runTool('pdftotext', ['-enc', 'UTF-8', '-layout', filePath, '-'], 8000);
         if (looksReadable(text)) {
             return text;
         }

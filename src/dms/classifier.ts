@@ -148,11 +148,14 @@ export function amountOnLine(line: string, fallbackCurrency: Currency): Money | 
     return bare ? { currency: fallbackCurrency, amountMinor: amountToMinor(bare[1]) } : undefined;
 }
 
-/** Prefers the amount on a "total" line; otherwise takes the largest amount. */
-export function detectAmount(text: string): Money {
-    const all = moneyIn(text);
+function mentionedCurrency(text: string): Currency {
     const mentioned = new RegExp(CURRENCY, 'i').exec(text);
-    const fallbackCurrency = mentioned ? toCurrency(mentioned[0]) : 'CHF';
+    return mentioned ? toCurrency(mentioned[0]) : 'CHF';
+}
+
+/** The amount on a "total" line. */
+export function detectTotal(text: string): Money | undefined {
+    const fallbackCurrency = mentionedCurrency(text);
 
     const lines = text
         .split(/\r?\n/)
@@ -170,9 +173,16 @@ export function detectAmount(text: string): Money {
             if (money) return { currency: money.currency, amountMinor: money.amountMinor };
         }
     }
+    return undefined;
+}
 
-    let best: Money = { currency: fallbackCurrency, amountMinor: 0n };
-    for (const m of all) {
+/** Prefers the amount on a "total" line; otherwise takes the largest amount. */
+export function detectAmount(text: string): Money {
+    const total = detectTotal(text);
+    if (total) return total;
+
+    let best: Money = { currency: mentionedCurrency(text), amountMinor: 0n };
+    for (const m of moneyIn(text)) {
         if (m.amountMinor > best.amountMinor) best = { currency: m.currency, amountMinor: m.amountMinor };
     }
     return best;
@@ -336,7 +346,7 @@ export function classifyAndExtractDocument(input: {
 }): ClassifiedDocument {
     const { filename } = input;
     const text = input.text.slice(0, MAX_ANALYSED_CHARS);
-    const embeddedSpc = findEmbeddedQrBillPayload(text);
+    const embeddedSpc = findEmbeddedQrBillPayload(input.text);
 
     let qrIban: string | null = null;
     let qrQrr: string | null = null;
