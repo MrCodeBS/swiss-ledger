@@ -4,6 +4,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { basename, dirname, extname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { rollupStatementWithCobol } from '../cobol/client.ts';
+import { yearlyPremiumsWithCobol } from '../cobol/insurance.ts';
 import { parseCamt053Xml } from '../connectors/camt053-parser.ts';
 import { type CompanyRegister, ZefixRegister } from '../connectors/zefix.ts';
 import { createVaultRepository, rematchAllStoredDocuments, seedRepositoryFromFixtures } from '../db/factory.ts';
@@ -17,7 +18,7 @@ import { formatMinor, formatSwissMinor, parseDecimalToMinor } from '../domain/mo
 import { buildTaxYearExport, listExportYears } from '../export/tax-year.ts';
 import { normalizeIban } from '../domain/swiss-validators.ts';
 import type { BankId, Currency } from '../domain/types.ts';
-import { type InsurancePolicy, parsePolicyForm, type PolicyForm, yearlyPremiums } from '../insurance/policy.ts';
+import { type InsurancePolicy, parsePolicyForm, type PolicyForm } from '../insurance/policy.ts';
 import { readPolicy } from '../insurance/policy-reader.ts';
 import { createAuth, isLoopbackHost } from './auth.ts';
 
@@ -590,7 +591,7 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
                 const policies = await repo.listPolicies();
                 sendJson(res, 200, {
                     policies: policies.map(serializePolicy),
-                    yearly: yearlyPremiums(policies).map((t) => ({ currency: t.currency, amountSwiss: formatSwissMinor(t.amountMinor) })),
+                    yearly: yearlyPremiumsWithCobol(policies).totals.map((t) => ({ currency: t.currency, amountSwiss: formatSwissMinor(t.amountMinor) })),
                 });
                 return;
             }

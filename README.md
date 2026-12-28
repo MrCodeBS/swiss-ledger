@@ -26,7 +26,7 @@ Open the address it prints, usually http://127.0.0.1:3000. The demo uses invente
 - **Checks every uploaded invoice**: IBAN, Swiss company number (UID), QR reference, VAT total, dates and duplicates. Problems put the invoice on hold until you approve it, and anything it could not read is listed instead of counted as checked.
 - **Looks up the company in Zefix**, the Swiss commercial register. If the number belongs to a company the invoice doesn't name, the invoice goes on hold.
 - **Lists your insurance policies**: what each one covers, the deductible, the premium, the yearly total and the last day to cancel. A policy document fills in the form, and you check it before saving.
-- **Exports a tax year** as a ZIP with transactions, balances, original files, SHA-256 checksums, and a list of payments that still have no receipt.
+- **Exports a tax year** as a ZIP with transactions, totals per account and currency, balances, original files, SHA-256 checksums, and a list of payments that still have no receipt.
 
 ## How it works
 
@@ -42,7 +42,7 @@ flowchart LR
     Vault --> Export
 ```
 
-The TypeScript app runs directly on Node.js without a framework. Six small COBOL programs handle ledger totals, settlement, invoice checks, the document catalog and classification. The Docker image includes them. Without a COBOL compiler, the app uses its TypeScript versions instead.
+The TypeScript app runs directly on Node.js without a framework. Eight small COBOL programs handle ledger totals, settlement, invoice checks, the document catalog, classification, insurance dates and premiums, and the tax-year totals. The Docker image includes them. Without a COBOL compiler, the app uses its TypeScript versions instead.
 
 ### Design decisions
 

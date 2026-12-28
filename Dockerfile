@@ -28,6 +28,8 @@ COPY --from=cobol-builder /usr/local/bin/batch_settle /usr/local/bin/batch_settl
 COPY --from=cobol-builder /usr/local/bin/invoice_triage /usr/local/bin/invoice_triage
 COPY --from=cobol-builder /usr/local/bin/dms_catalog /usr/local/bin/dms_catalog
 COPY --from=cobol-builder /usr/local/bin/doc_classify /usr/local/bin/doc_classify
+COPY --from=cobol-builder /usr/local/bin/insurance_calc /usr/local/bin/insurance_calc
+COPY --from=cobol-builder /usr/local/bin/tax_year /usr/local/bin/tax_year
 
 COPY package.json package-lock.json tsconfig.json ./
 RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund
