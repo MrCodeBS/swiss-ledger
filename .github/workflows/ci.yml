@@ -78,3 +78,22 @@ jobs:
 
       - name: Build multi-stage Docker image
         run: docker build -t singhglobal:ci .
+
+  raspberry-pi:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    env:
+      COMPOSE_FILE: docker-compose.yml:docker-compose.raspi.yml
+      ZEFIX_CHECK: "off"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Start the Raspberry Pi setup on ARM64
+        run: docker compose up -d --build --wait --wait-timeout 180
+
+      - name: Check that documents survive replacing the container
+        run: bash deploy/raspi/smoke_test.sh
+
+      - name: Show logs
+        if: failure()
+        run: docker compose logs --tail 100

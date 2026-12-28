@@ -1,6 +1,7 @@
 node_modules/
 .env
 /bank-imports/
+/inbox/
 /data/
 /vault/
 /services/cobol-ledger/bin/

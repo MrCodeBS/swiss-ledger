@@ -1,61 +1,69 @@
-# Raspberry Pi Deployment Guide
+# Run it on a Raspberry Pi
 
-Run Singh Global 24/7 at home on a **Raspberry Pi 4 or Pi 5** (Raspberry Pi OS 64-bit / `linux/arm64`) with native ARM64 GnuCOBOL binaries and low memory usage.
+You need a Raspberry Pi 4 or 5 with at least 2 GB of memory and the **64-bit** Raspberry Pi OS. Check with `uname -m`, which must print `aarch64`.
 
----
+CI starts this Docker setup on a 64-bit ARM server for every change. It has not been measured on a real Raspberry Pi yet, so expect the first build and text recognition to take a while.
 
-## 1. Hardware Baseline
+> **There is no login.** Everyone on your home network can open the app and see your data. Do not forward port 3000 on your router. To reach it from outside, use a private VPN such as WireGuard or Tailscale.
 
-- **Board:** Raspberry Pi 4 (2 GB+ RAM) or Raspberry Pi 5.
-- **OS:** Raspberry Pi OS Lite 64-bit (`aarch64` / `arm64`). Avoid 32-bit `armv7l` so PostgreSQL 16 and `node:24-bookworm-slim` images work without compatibility issues.
-- **Storage:** Boot from a USB 3 SSD or NVMe HAT if running continuously. If running on a microSD card, use `docker-compose.raspi.yml` log rotation and keep daily database backups on a separate drive.
-- **Memory Budget:**
-  - Bare-metal (`node` + native `cobc` binaries): ~70–120 MB RAM.
-  - Docker Compose (`app` + `postgres:16-alpine` with `docker-compose.raspi.yml`): ~220–320 MB RAM combined (capped at 512 MB).
+## Install with Docker
 
----
+1. Install [Docker for Debian](https://docs.docker.com/engine/install/debian/), including the Compose plugin.
+2. Get the code and create the two import folders:
 
-## 2. Option A — Docker Compose on Raspberry Pi (Recommended)
+   ```bash
+   git clone https://github.com/MrCodeBS/swiss-ledger.git
+   cd swiss-ledger
+   mkdir -p bank-imports/{zkb,ubs,postfinance,raiffeisen,valiant} inbox
+   ```
+
+3. Optionally copy `CAMT.053` files into the matching bank folder. The folders are read once, on the first start. After that, upload files in the browser.
+4. Start it:
+
+   ```bash
+   docker compose -f docker-compose.yml -f docker-compose.raspi.yml up -d --build
+   ```
+
+5. On another device in your network, open `http://<name-of-your-pi>.local:3000`.
+
+It starts again by itself after a reboot.
+
+## Update
 
 ```bash
-git clone <repo-url> singhglobal
-cd singhglobal
+git pull
 docker compose -f docker-compose.yml -f docker-compose.raspi.yml up -d --build
 ```
 
-Verify health and open the dashboard from your laptop on the same LAN (`http://<pi-hostname>.local:3000`):
+Your data is kept in two Docker volumes: `pgdata` for the database and `vault` for the original documents. **`docker compose down -v` deletes both.** Leave out `-v`.
+
+## Back up
+
+Memory cards fail, so keep a copy on another device. Run this in the project folder:
 
 ```bash
-curl http://127.0.0.1:3000/health
+docker compose exec -T postgres pg_dump -U singhglobal singhglobal > backup-database.sql
+docker compose cp app:/app/vault ./backup-documents
 ```
 
-What `docker-compose.raspi.yml` changes:
-- Caps `postgres` and `app` at `256m` RAM each.
-- Tunes PostgreSQL (`shared_buffers=64MB`, `work_mem=4MB`, `max_connections=30`).
-- Rotates container logs (`max-size: 5m`, `max-file: 3`) to protect flash storage.
+Then copy both to another device. They contain your financial data, so store them somewhere safe.
 
----
+## Install without Docker
 
-## 3. Option B — Bare-Metal `systemd` (Smallest Footprint)
-
-No Docker required. Install Node 24 LTS (`arm64`), then run:
+This uses less memory and stores everything in `/opt/singhglobal`. Install Node.js 24 for ARM64 first.
 
 ```bash
-bash deploy/raspi/install.sh
+sudo git clone https://github.com/MrCodeBS/swiss-ledger.git /opt/singhglobal
+sudo chown -R "$USER": /opt/singhglobal
+bash /opt/singhglobal/deploy/raspi/install.sh
 ```
 
-The script installs `gnucobol`, `make`, `poppler-utils`, and `tesseract-ocr` (German, French, Italian, English), compiles `qr_mod10`, `ledger_rollup`, `batch_settle`, `invoice_triage`, `dms_catalog`, and `doc_classify` natively for `aarch64`, runs `run_tests.sh`, and runs `npm test` with `COBOL_BIN_DIR` active.
-
-Enable on boot:
+The script installs GnuCOBOL and the text recognition tools, compiles the COBOL programs and runs all tests. If your user is not called `pi`, change `User` and `Group` in `deploy/raspi/singhglobal.service`. Then start it as a service:
 
 ```bash
-sudo cp deploy/raspi/singhglobal.service /etc/systemd/system/singhglobal.service
+sudo cp /opt/singhglobal/deploy/raspi/singhglobal.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now singhglobal
 ```
 
----
-
-## 4. Safe Remote Access (Outside Home)
-
-Do **not** port-forward port `3000` or `5432` directly on your home router. Access your Raspberry Pi from outside your LAN over an encrypted private overlay such as **Tailscale** or **WireGuard** (`http://<pi-tailscale-ip>:3000`).
+Back up the `data` and `vault` folders while the service is stopped.
