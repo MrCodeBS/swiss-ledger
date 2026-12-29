@@ -331,7 +331,9 @@ body {
     color: var(--ink);
     padding: 7px 12px;
     font-size: 0.85rem;
-    min-width: 240px;
+    flex: 1 1 240px;
+    width: 240px;
+    min-width: 0;
     font-family: inherit;
 }
 
@@ -340,6 +342,7 @@ body {
 }
 
 .search-form button {
+    flex: none;
     border: 0;
     border-left: 1px solid var(--line);
     background: var(--ink);
@@ -828,14 +831,17 @@ dialog::backdrop {
 .category-strip {
     display: flex;
     flex-wrap: wrap;
-    border: 1px solid var(--line);
-    border-radius: var(--radius);
-    overflow: hidden;
-    background: var(--paper);
+    gap: 6px;
 }
 
 .category-strip .seg-btn {
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
     padding: 5px 10px;
+}
+
+.category-strip .seg-btn:not(.active) {
+    background: var(--paper);
 }
 
 .login {
