@@ -118,6 +118,9 @@ const FINAL_TOTAL =
 const ANY_TOTAL = /\btotal\b|\bsumme\b|\bbetrag\b/i;
 const NOT_FINAL_TOTAL = /zwischen|sub-?total|exkl|excl|\bohne\b|\bnetto\b|rabatt|(?:mwst|vat)[-\s]*(?:total|betrag)/i;
 
+const PREMIUM_LINE = /prämie|\bpremium\b/i;
+const INSURED_SUM = /versicherungssumme|deckungssumme|sum insured|insured sum/i;
+
 interface Money {
     currency: Currency;
     amountMinor: bigint;
@@ -187,6 +190,11 @@ export function detectAmount(text: string): Money {
     if (total) return total;
 
     let best: Money = { currency: mentionedCurrency(text), amountMinor: 0n };
+    if (INSURED_SUM.test(text)) {
+        // The largest amount in a policy is what it insures, not what it costs.
+        const premiums = text.split(/\r?\n/).filter((l) => PREMIUM_LINE.test(l) && !INSURED_SUM.test(l));
+        return premiums.map((l) => amountOnLine(l, best.currency)).find((m) => m !== undefined) ?? best;
+    }
     for (const m of moneyIn(text)) {
         if (m.amountMinor > best.amountMinor) best = { currency: m.currency, amountMinor: m.amountMinor };
     }

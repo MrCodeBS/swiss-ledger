@@ -247,7 +247,7 @@ body {
     flex-wrap: nowrap;
     overflow-x: auto;
     scroll-snap-type: inline proximity;
-    gap: 20px;
+    gap: 14px;
     border-bottom: 1px solid var(--line);
     margin-top: 22px;
 }
@@ -262,7 +262,7 @@ body {
     padding: 12px 2px;
     font-size: 0.8rem;
     font-weight: 600;
-    letter-spacing: 0.06em;
+    letter-spacing: 0.04em;
     text-transform: uppercase;
     cursor: pointer;
     font-family: inherit;
@@ -894,8 +894,211 @@ dialog::backdrop {
 }
 
 .coverage {
-    min-width: 180px;
+    min-width: 200px;
+}
+
+.cover-list,
+.kinds {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+}
+
+.cover-list li {
+    margin-bottom: 6px;
+}
+
+.coverage summary {
+    cursor: pointer;
+    margin-bottom: 6px;
+    color: var(--ink-2);
+}
+
+.not-insured,
+.cover-notes {
+    margin: 6px 0 0;
+}
+
+.cover-notes {
     white-space: pre-line;
+    color: var(--ink-2);
+}
+
+.doc-links {
+    display: grid;
+    gap: 4px;
+}
+
+.suggestion {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px 16px;
+    margin-bottom: 12px;
+    padding: 12px;
+    border: 1px solid var(--line);
+    border-left: 3px solid var(--accent);
+    border-radius: var(--radius);
+    background: var(--surface);
+    font-size: 0.85rem;
+}
+
+.suggestion-text {
+    flex: 1 1 260px;
+    overflow-wrap: anywhere;
+}
+
+.suggestion-warning {
+    margin: 4px 0;
+    color: var(--warn);
+    font-weight: 600;
+}
+
+.suggestion-buttons {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.kinds-title {
+    margin: 24px 0 10px;
+    font-size: 0.85rem;
+}
+
+.kinds {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+    gap: 10px 16px;
+    font-size: 0.85rem;
+}
+
+.kinds .badge {
+    margin-left: 8px;
+}
+
+.kinds-note {
+    margin: 12px 0 0;
+    max-width: 70ch;
+    color: var(--ink-2);
+    font-size: 0.75rem;
+}
+
+.spend-row {
+    border-bottom: 1px solid var(--line);
+    font-size: 0.85rem;
+}
+
+.spend-row summary {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 6px 12px;
+    padding: 10px 0;
+    cursor: pointer;
+    list-style: none;
+}
+
+.spend-row summary::-webkit-details-marker {
+    display: none;
+}
+
+.spend-row summary:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+}
+
+.spend-name {
+    font-weight: 600;
+}
+
+.spend-amount {
+    font-variant-numeric: tabular-nums;
+}
+
+.spend-bar {
+    grid-column: 1 / -1;
+    height: 8px;
+    min-width: 2px;
+    border-radius: 0 4px 4px 0;
+    background: var(--ink);
+}
+
+.spend-average {
+    grid-column: 1 / -1;
+    color: var(--ink-2);
+    font-size: 0.75rem;
+}
+
+.spend-payments {
+    list-style: none;
+    margin: 0 0 12px;
+    padding: 0 0 0 12px;
+    border-left: 1px solid var(--line);
+}
+
+.spend-payments li {
+    display: grid;
+    grid-template-columns: 6.5em minmax(0, 1fr) auto;
+    gap: 10px;
+    padding: 4px 0;
+    overflow-wrap: anywhere;
+}
+
+.item-lines {
+    margin: 0;
+    padding: 0;
+    border: 0;
+}
+
+.item-lines legend {
+    margin-bottom: 6px;
+    padding: 0;
+    font-size: 0.72rem;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--ink-2);
+}
+
+.item-hint {
+    margin: 0 0 6px;
+    color: var(--ink-2);
+    font-size: 0.75rem;
+}
+
+.item-line {
+    display: grid;
+    grid-template-columns: minmax(0, 2.2fr) minmax(0, 1.3fr) minmax(0, 1.2fr) minmax(0, 1fr) auto;
+    gap: 6px;
+    margin-bottom: 8px;
+}
+
+.item-line input,
+.item-line select {
+    min-width: 0;
+    padding: 7px 8px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--paper);
+    color: var(--ink);
+    font: inherit;
+    font-size: 0.8rem;
+}
+
+@media (max-width: 600px) {
+    .item-line {
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+        padding-bottom: 10px;
+        border-bottom: 1px solid var(--line);
+    }
+    .item-line .item-name {
+        grid-column: 1 / 3;
+    }
+    .item-line .item-remove {
+        grid-area: 1 / 3;
+    }
+    .item-line .item-covered {
+        grid-column: 1 / -1;
+    }
 }
 
 .export-form:not(.hidden) {

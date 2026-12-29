@@ -5,7 +5,7 @@ import type { DmsDocStatus, DmsDocType, DmsDocument, DmsTransactionLink } from '
 import type { ExtractedInvoice, InvoiceDecision, RegisterStatus, TriageReason, UncheckedField } from '../domain/invoice-triage.ts';
 import type { BankId, Currency, NormalizedTransaction, ParsedStatement } from '../domain/types.ts';
 import { filterDocuments, findSnippet, foldForSearch, parseGuessed, parseSearchTerms, toStoredText } from './document-search.ts';
-import type { InsurancePolicy, PolicyKind, PremiumPeriod } from '../insurance/policy.ts';
+import { type InsurancePolicy, itemsFromText, itemsToText, type PolicyKind, type PremiumPeriod } from '../insurance/policy.ts';
 import type {
     DocumentInsertResult,
     DocumentMetadataPatch,
@@ -114,6 +114,16 @@ export class PostgresVaultRepository implements VaultRepository {
                 cancel_by DATE,
                 updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
                 PRIMARY KEY (workspace_id, id)
+            )`,
+        );
+
+        await this.pool.query(`ALTER TABLE insurance_policies ADD COLUMN IF NOT EXISTS items TEXT NOT NULL DEFAULT '[]'`);
+        await this.pool.query(
+            `CREATE TABLE IF NOT EXISTS policy_documents (
+                workspace_id UUID NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+                doc_asn INTEGER NOT NULL,
+                policy_id UUID,
+                PRIMARY KEY (workspace_id, doc_asn)
             )`,
         );
 
@@ -537,6 +547,8 @@ export class PostgresVaultRepository implements VaultRepository {
                 DELETE FROM invoice_decisions WHERE workspace_id = $1 AND invoice_id = $3 AND EXISTS (SELECT 1 FROM gone)
              ), policies AS (
                 UPDATE insurance_policies SET doc_asn = NULL WHERE workspace_id = $1 AND doc_asn IN (SELECT asn FROM gone)
+             ), policy_docs AS (
+                DELETE FROM policy_documents WHERE workspace_id = $1 AND doc_asn IN (SELECT asn FROM gone)
              )
              SELECT asn FROM gone`,
             [this.wsId(), asn, invoiceIdFor(asn)],
@@ -818,6 +830,7 @@ export class PostgresVaultRepository implements VaultRepository {
             premium_period: string | null;
             end_text: string | null;
             cancel_text: string | null;
+            items: string;
         }>(
             `SELECT *, end_date::text AS end_text, cancel_by::text AS cancel_text
              FROM insurance_policies
@@ -838,6 +851,7 @@ export class PostgresVaultRepository implements VaultRepository {
             premiumPeriod: r.premium_period as PremiumPeriod | null,
             endDate: r.end_text,
             cancelBy: r.cancel_text,
+            items: itemsFromText(r.items),
         }));
     }
 
@@ -845,24 +859,42 @@ export class PostgresVaultRepository implements VaultRepository {
         await this.getPool().query(
             `INSERT INTO insurance_policies (
                 workspace_id, id, doc_asn, kind, insurer, policy_number, coverage, currency,
-                deductible_minor, premium_minor, premium_period, end_date, cancel_by
-             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+                deductible_minor, premium_minor, premium_period, end_date, cancel_by, items
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
              ON CONFLICT (workspace_id, id) DO UPDATE SET
                 doc_asn = EXCLUDED.doc_asn, kind = EXCLUDED.kind, insurer = EXCLUDED.insurer,
                 policy_number = EXCLUDED.policy_number, coverage = EXCLUDED.coverage, currency = EXCLUDED.currency,
                 deductible_minor = EXCLUDED.deductible_minor, premium_minor = EXCLUDED.premium_minor,
                 premium_period = EXCLUDED.premium_period, end_date = EXCLUDED.end_date,
-                cancel_by = EXCLUDED.cancel_by, updated_at = now()`,
+                cancel_by = EXCLUDED.cancel_by, items = EXCLUDED.items, updated_at = now()`,
             [
                 this.wsId(), p.id, p.docAsn, p.kind, p.insurer, p.policyNumber, p.coverage, p.currency,
                 p.deductibleMinor?.toString() ?? null, p.premiumMinor?.toString() ?? null, p.premiumPeriod, p.endDate, p.cancelBy,
+                itemsToText(p.items),
             ],
         );
     }
 
     async deletePolicy(id: string): Promise<boolean> {
+        await this.getPool().query('UPDATE policy_documents SET policy_id = NULL WHERE workspace_id = $1 AND policy_id = $2', [this.wsId(), id]);
         const res = await this.getPool().query('DELETE FROM insurance_policies WHERE workspace_id = $1 AND id = $2', [this.wsId(), id]);
         return (res.rowCount ?? 0) > 0;
+    }
+
+    async savePolicyDocument(asn: number, policyId: string | null): Promise<void> {
+        await this.getPool().query(
+            `INSERT INTO policy_documents (workspace_id, doc_asn, policy_id) VALUES ($1, $2, $3)
+             ON CONFLICT (workspace_id, doc_asn) DO UPDATE SET policy_id = EXCLUDED.policy_id`,
+            [this.wsId(), asn, policyId],
+        );
+    }
+
+    async listPolicyDocuments(): Promise<Array<{ asn: number; policyId: string | null }>> {
+        const res = await this.getPool().query<{ doc_asn: number; policy_id: string | null }>(
+            'SELECT doc_asn, policy_id FROM policy_documents WHERE workspace_id = $1 ORDER BY doc_asn',
+            [this.wsId()],
+        );
+        return res.rows.map((r) => ({ asn: r.doc_asn, policyId: r.policy_id }));
     }
 
     /** One at a time, because each entry needs the checksum of the one before. */

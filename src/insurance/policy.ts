@@ -10,6 +10,14 @@ export type PolicyKind = (typeof POLICY_KINDS)[number];
 const PAYMENTS_PER_YEAR = { MONTH: 12n, QUARTER: 4n, HALF_YEAR: 2n, YEAR: 1n };
 export type PremiumPeriod = keyof typeof PAYMENTS_PER_YEAR;
 
+/** One line of what a policy covers or excludes. */
+export interface CoverageItem {
+    name: string;
+    covered: boolean;
+    limitMinor: bigint | null;
+    deductibleMinor: bigint | null;
+}
+
 export interface InsurancePolicy {
     id: string;
     /** The archived policy document, if there is one. */
@@ -25,6 +33,7 @@ export interface InsurancePolicy {
     endDate: string | null;
     /** The last day a cancellation may reach the insurer. */
     cancelBy: string | null;
+    items: CoverageItem[];
 }
 
 export type PolicyForm = Partial<Record<string, unknown>>;
@@ -59,6 +68,23 @@ function readDate(form: PolicyForm, field: string): string | null {
     return value;
 }
 
+const MAX_ITEMS = 60;
+
+function readItems(value: unknown): CoverageItem[] {
+    if (value === undefined || value === null) return [];
+    if (!Array.isArray(value)) throw new Error('Invalid items');
+    if (value.length > MAX_ITEMS) throw new Error(`A policy can have up to ${MAX_ITEMS} coverage lines`);
+    return value.map((item: unknown) => {
+        if (typeof item !== 'object' || item === null) throw new Error('Invalid coverage line');
+        const line = item as PolicyForm;
+        const name = readText(line, 'name', 100);
+        if (!name) throw new Error('Enter a name for every coverage line');
+        const covered = line.covered ?? true;
+        if (typeof covered !== 'boolean') throw new Error('Invalid covered');
+        return { name, covered, limitMinor: readAmount(line, 'limit'), deductibleMinor: readAmount(line, 'deductible') };
+    });
+}
+
 /** Checks the values from the form. Throws with a message for the user. */
 export function parsePolicyForm(id: string, form: PolicyForm): InsurancePolicy {
     const insurer = readText(form, 'insurer', 80);
@@ -88,7 +114,19 @@ export function parsePolicyForm(id: string, form: PolicyForm): InsurancePolicy {
         premiumPeriod: premiumMinor === null ? null : premiumPeriod,
         endDate,
         cancelBy,
+        items: readItems(form.items),
     };
+}
+
+/** Coverage lines as stored in the database. JSON has no bigint, so amounts are text. */
+export function itemsToText(items: readonly CoverageItem[]): string {
+    return JSON.stringify(items, (_key, value: unknown) => (typeof value === 'bigint' ? value.toString() : value));
+}
+
+export function itemsFromText(text: string): CoverageItem[] {
+    const toMinor = (value: string | null) => (value === null ? null : BigInt(value));
+    const items = JSON.parse(text) as Array<{ name: string; covered: boolean; limitMinor: string | null; deductibleMinor: string | null }>;
+    return items.map((i) => ({ name: i.name, covered: i.covered, limitMinor: toMinor(i.limitMinor), deductibleMinor: toMinor(i.deductibleMinor) }));
 }
 
 /** The last day of notice. Rounds towards the earlier day, because being late costs a year. */
