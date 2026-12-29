@@ -70,6 +70,61 @@ test('reads a health policy with a list of premiums', () => {
     });
 });
 
+/** Supplementary insurance only: product names that say little, with the details below each price. */
+const SUPPLEMENT = `Muster Versicherungen AG
+Versicherte Person:                 Hans Muster
+Versicherten-Nr.:   1234567         Herr
+Gültig ab:          01.01.2027      Hans Muster
+Eintritt:           01.01.2020
+Bern, 05.10.2026
+Versicherungspolice
+                                                                Monatsprämie
+Sie sind versichert für:                                                 CHF
+beispielo plus (VVG)                                                   41.30
+Spitalzusatzversicherung für Nichtrauchende
+flexible Abteilung Akutspitäler
+weltweite Deckung im Notfall
+mit Unfalleinschluss
+Schadenversicherung
+Versicherungsdauer: 01.01.2027 bis 31.12.2027,
+stillschweigende Verlängerung um ein Jahr
+AVB Ausgabe 01.01.2022
+tagessatz (VVG)                                                         4.20
+Spitaltaggeld CHF 100.- pro Tag
+weltweite Deckung im Notfall
+Summenversicherung
+Versicherungsdauer: 01.01.2027 bis 31.12.2027,
+stillschweigende Verlängerung um ein Jahr
+ZB Ausgabe 01.01.2022
+Total pro Monat                                                        45.50
+Freundliche Grüsse
+`;
+
+test('reads a policy with only supplementary health insurance', () => {
+    assert.equal(documentRole(SUPPLEMENT), 'POLICY');
+    const item = (name: string) => ({ name, covered: true, limitMinor: null, deductibleMinor: null });
+    assert.deepEqual(readPolicy(SUPPLEMENT), {
+        kind: 'HEALTH',
+        policyNumber: '1234567',
+        coverage: [
+            'Valid from 2027-01-01',
+            'Supplementary (VVG): cancellation must arrive by 2027-09-30 (usual 3 months, check the AVB)',
+            'beispielo plus (VVG): flexible Abteilung Akutspitäler, weltweite Deckung im Notfall, mit Unfalleinschluss',
+            'tagessatz (VVG): weltweite Deckung im Notfall',
+            'Renews by itself unless cancelled',
+        ].join('\n'),
+        items: [item('beispielo plus (VVG): Spitalzusatzversicherung für Nichtrauchende'), item('tagessatz (VVG): Spitaltaggeld CHF 100.- pro Tag')],
+        currency: 'CHF',
+        deductibleMinor: null,
+        premiumMinor: 4550n,
+        premiumPeriod: 'MONTH',
+        endDate: '2027-12-31',
+        cancelBy: '2027-09-30',
+    });
+    const old = parsePolicyForm('x', { insurer: 'Muster', coverage: 'tagessatz (VVG): nur in der Schweiz' });
+    assert.doesNotMatch(renewPolicy(old, { ...old, coverage: readPolicy(SUPPLEMENT).coverage }).coverage ?? '', /nur in der Schweiz/);
+});
+
 test('subtotals that do not add up leave the premium empty', () => {
     const p = readPolicy(POLICY.replace(/^(Total Nettoprämie KVG und VVG\s+)320\.30$/m, '$1999.99'));
     assert.deepEqual([p.premiumMinor, p.premiumPeriod], [null, null]);
