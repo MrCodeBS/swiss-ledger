@@ -33,7 +33,7 @@ import { normalizeIban } from '../domain/swiss-validators.ts';
 import type { BankId, Currency } from '../domain/types.ts';
 import { findOverlaps, insuranceOverview } from '../insurance/overview.ts';
 import { type InsurancePolicy, itemsToText, parsePolicyForm, type PolicyForm } from '../insurance/policy.ts';
-import { documentRole, hasPolicyTitle, type PolicySuggestion, readPolicy } from '../insurance/policy-reader.ts';
+import { countPolicies, documentRole, hasPolicyTitle, type PolicySuggestion, readPolicy } from '../insurance/policy-reader.ts';
 import { type PolicyKey, renewPolicy } from '../insurance/renewals.ts';
 import { createAuth, isLoopbackHost } from './auth.ts';
 
@@ -539,40 +539,44 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
     }
 
     // The text of a document never changes, so each one is read once.
-    const readInsuranceDocs = new Map<number, { role: 'POLICY' | 'BILL' | 'OTHER'; titled: boolean; read: PolicySuggestion }>();
+    const readInsuranceDocs = new Map<number, { role: 'POLICY' | 'BILL' | 'OTHER'; titled: boolean; policies: number; read: PolicySuggestion }>();
 
     async function readInsuranceDoc(asn: number) {
         const known = readInsuranceDocs.get(asn);
         if (known) return known;
         const text = await repo.getDocumentText(asn);
         if (!text) return null;
-        const result = { role: documentRole(text), titled: hasPolicyTitle(text), read: readPolicy(text) };
+        const result = { role: documentRole(text), titled: hasPolicyTitle(text), policies: countPolicies(text), read: readPolicy(text) };
         readInsuranceDocs.set(asn, result);
         return result;
     }
 
     /** Policies and insurance bills nobody decided about yet, with the policy they seem to belong to. */
     async function suggestPolicies(policies: readonly InsurancePolicy[], documents: readonly DmsDocument[], decided: ReadonlySet<number>) {
-        const found: Array<{ role: 'POLICY' | 'BILL'; policy: InsurancePolicy }> = [];
+        const found: Array<{ role: 'POLICY' | 'BILL'; policy: InsurancePolicy; count: number; date: string }> = [];
+        const dates = new Map(documents.map((d) => [d.asn, d.date]));
         for (const doc of documents) {
             if (decided.has(doc.asn)) continue;
             const result = await readInsuranceDoc(doc.asn);
             if (!result || result.role === 'OTHER') continue;
             if (doc.docType !== 'INSURANCE' && !(result.role === 'POLICY' && result.titled)) continue;
-            found.push({ role: result.role, policy: { ...result.read, id: '', docAsn: doc.asn, insurer: doc.correspondent } });
+            found.push({ role: result.role, policy: { ...result.read, id: '', docAsn: doc.asn, insurer: doc.correspondent }, count: result.policies, date: doc.date });
         }
         const { matches } = matchDocumentsWithCobol(policies.map(policyKey), found.map(({ role, policy }, i) => ({ ...policyKey(policy, i), role })));
-        return found.map(({ role, policy }, i) => {
-            const { result, policy: no } = matches[i];
+        return found.map(({ role, policy, count, date }, i) => {
+            const { result: matched, policy: no } = matches[i];
             const stored = no === null ? null : policies[no - 1];
+            // An older document cannot replace the policy that was saved from a newer one.
+            const result = matched === 'SWITCH' && date < (dates.get(stored?.docAsn ?? 0) ?? '') ? 'EARLIER' : matched;
             return {
                 asn: policy.docAsn,
                 role,
                 result,
+                policies: count,
                 policyId: stored?.id ?? null,
                 policy: serializePolicy(policy),
                 /** The stored policy with the changes from this document. */
-                renewed: stored && role === 'POLICY' && result !== 'SWITCH' ? serializePolicy(renewPolicy(stored, policy)) : null,
+                renewed: stored && role === 'POLICY' && result !== 'SWITCH' && result !== 'EARLIER' ? serializePolicy(renewPolicy(stored, policy)) : null,
                 /** Other policies that already cover the same. */
                 overlaps: role === 'POLICY' ? findOverlaps(policy, policies, localDate()).filter((o) => o.policyId !== stored?.id) : [],
             };

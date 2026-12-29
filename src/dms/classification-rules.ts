@@ -115,7 +115,7 @@ export const CATEGORY_RULES: readonly CategoryRule[] = [
                 ],
             },
             // A policy that covers the dentist is still a policy.
-            { weight: 5, keywords: ['VERSICHERUNGSPOLICE'] },
+            { weight: 5, keywords: ['VERSICHERUNGSPOLICE', 'POLICE_GRUNDVERSICHERUNG', 'POLICE_ZUSATZVERSICHERUNG'] },
             { weight: 2, keywords: ['_ASSURANCE', '_INSURANCE_', '_POLICY_'] },
         ],
     },
