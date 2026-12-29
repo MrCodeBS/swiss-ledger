@@ -45,6 +45,13 @@ const EXCLUSION_TAIL = new RegExp(String.raw`^(.{2,100}?)\s*[:–-]?\s*(?:(?:ist
 /** "Unfalldeckung: Nein" and "ohne Unfall" on health policies. */
 const WITHOUT = /^(?:ohne|without)\s+(.{2,50})$|^(.{2,50}?)\s*[:\s]\s*(?:nein|no)$/i;
 const COVERED_LIST = /^(?:versicherte (?:gefahren|risiken|leistungen|sachen)|(?:mit)?versichert(?: sind)?|gedeckt(?: sind)?|insured|covered)\s*:\s*(\S.*)$/i;
+/** Heads a list of premiums, such as "Versicherungen nach KVG    Monatsprämie CHF". */
+export const PREMIUM_HEAD = /(?:monats|quartals|jahres)prämien?(?:\s+(?:in\s+)?(?:CHF|EUR|USD))?$/i;
+const LAW = /^(?:KVG|VVG)\s+/;
+const TERMS_VERSION = /\s*\((?:AVB|ZVB|Ausgabe)[^)]*\)/i;
+const AT_MOST = new RegExp(String.raw`^(?:höchstens|maximal|max\.)\s+(${CURRENCY}\s*(?:${DIGITS})(?:${CENTS})?)\s+(?:pro|je)\s+(?:kalender)?jahr\b`, 'i');
+/** Whoever is insured through an employer leaves accidents out of the health insurance. */
+const NO_ACCIDENT = /prämienanteil unfall\b.*\babgezogen/i;
 const BULLET = /^[-–•*·▪]\s*/;
 
 const MAX_ITEMS = 40;
@@ -136,6 +143,13 @@ function readSingleLine(line: string): PrintedItem | null {
     return covered(name, limit, deductible);
 }
 
+/** The name in a list of premiums. The amount is what it costs, not what it covers. */
+function premiumListName(line: string): string | null {
+    const { name, cells } = splitRow(line);
+    const isCover = /versicherung/i.test(name) || COVER_WORD.test(name);
+    return isCover && !NOT_A_COVER.test(name) && cells.some((c) => /[.,]\d{2}$/.test(c.text)) ? cleanName(name.replace(LAW, '').replace(TERMS_VERSION, '')) : null;
+}
+
 /** Lists what is covered and what is not. An amount that could mean two things stays empty. */
 export function readCoverage(lines: readonly string[]): PrintedCoverage {
     const items: PrintedItem[] = [];
@@ -151,6 +165,8 @@ export function readCoverage(lines: readonly string[]): PrintedCoverage {
         }
     };
 
+    let inPremiumList = false;
+    let listed: PrintedItem | undefined;
     let columns: Column[] | null = null;
     let otherLines = 0;
     for (let i = 0; i < lines.length; i += 1) {
@@ -174,6 +190,28 @@ export function readCoverage(lines: readonly string[]): PrintedCoverage {
             columns = heading;
             otherLines = 0;
             usedLines.add(i);
+            continue;
+        }
+        if (PREMIUM_HEAD.test(line) && !/\d/.test(line)) {
+            inPremiumList = true;
+            listed = undefined;
+            columns = null;
+            continue;
+        }
+        if (inPremiumList) {
+            const name = premiumListName(line);
+            const limit = AT_MOST.exec(line);
+            if (/^total\b/i.test(line)) inPremiumList = false;
+            if (name) {
+                add(i, { name, covered: true, limitMinor: null, deductibleMinor: null, currency: null });
+                listed = items.find((o) => o.covered && o.name === name);
+            } else if (NO_ACCIDENT.test(line)) {
+                addNames(i, 'Unfall (KVG)', false);
+            } else if (limit && listed && listed.limitMinor === null) {
+                const { minor, currency } = toCell(limit[1]);
+                Object.assign(listed, { limitMinor: minor, currency });
+                usedLines.add(i);
+            }
             continue;
         }
         const list = COVERED_LIST.exec(line);

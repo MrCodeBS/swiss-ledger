@@ -1,7 +1,7 @@
 import { amountOnLine, findDate } from '../dms/classifier.ts';
 import { lastDayOfNoticeWithCobol } from '../cobol/insurance.ts';
 import type { Currency } from '../domain/types.ts';
-import { readCoverage } from './coverage-reader.ts';
+import { PREMIUM_HEAD, readCoverage } from './coverage-reader.ts';
 import type { InsurancePolicy, PolicyKind, PremiumPeriod } from './policy.ts';
 
 /** Values found in a policy document. Anything unclear stays null for the user to fill in. */
@@ -70,6 +70,13 @@ function onlyAmount(amounts: readonly Money[]): Money | null {
     return first && amounts.every((a) => a.amountMinor === first.amountMinor && a.currency === first.currency) ? first : null;
 }
 
+/** The sum, if there are subtotals that add up to it. */
+function grandTotal(amounts: readonly Money[]): Money | null {
+    const different = amounts.filter((a, i) => amounts.findIndex((b) => b.amountMinor === a.amountMinor) === i);
+    const all = different.reduce((sum, a) => sum + a.amountMinor, 0n);
+    return different.length > 2 ? (different.find((a) => a.amountMinor * 2n === all) ?? null) : null;
+}
+
 function amountsFor(lines: readonly string[], label: RegExp): Array<Money & { line: string }> {
     return lines.flatMap((line, i) => {
         const money = label.test(line) ? valueAt(lines, i, label, moneyOn) : null;
@@ -129,8 +136,10 @@ const linesOf = (text: string) => text.split(/\r?\n/).map((l) => l.trim()).filte
 
 const BILL_TITLE = /^(?:prämien)?rechnung\b|^(?:premium )?invoice\b|^(?:zahlungserinnerung|mahnung)\b|^zahlbar bis\b|^payable by\b/i;
 const POLICY_TITLE = /\bpolicen?\b|versicherungs(?:police|ausweis|schein|vertrag)|\bpolicy\b/i;
+/** Clear enough to count whatever category the document was filed under. */
+const CLEAR_TITLE = /versicherungs(?:police|schein|vertrag)\b|\binsurance policy\b/i;
 /** Letters that mention a policy but are not one. */
-const OTHER_TITLE = /leistungsabrechnung|schadenmeldung|schadenanzeige|offerte|\bantrag|kündigungsbestätigung|\bquote\b|\bclaim\b/i;
+const OTHER_TITLE = /leistungsabrechnung|schadenmeldung|schadenanzeige|offerte|(?<!gemäss )\bantrag|kündigungsbestätigung|\bquote\b|\bclaim\b/i;
 
 /** Whether a document is a policy, a bill for one, or something else from an insurer. */
 export function documentRole(text: string): 'POLICY' | 'BILL' | 'OTHER' {
@@ -147,6 +156,10 @@ export function documentRole(text: string): 'POLICY' | 'BILL' | 'OTHER' {
     return hasItems || readPolicyNumber(clean) || lines.some((l) => END.test(l) && endDateIn(l)) ? 'POLICY' : 'OTHER';
 }
 
+export function hasPolicyTitle(text: string): boolean {
+    return linesOf(cleanText(text)).slice(0, 15).some((l) => CLEAR_TITLE.test(l));
+}
+
 export function readPolicy(text: string): PolicySuggestion {
     const clean = cleanText(text);
     const lines = linesOf(clean);
@@ -159,7 +172,8 @@ export function readPolicy(text: string): PolicySuggestion {
     };
 
     const premiums = amountsFor(lines, PREMIUM);
-    const premium = onlyAmount(premiums.filter((p) => PREMIUM_TOTAL.test(p.line))) ?? onlyAmount(premiums);
+    const totals = premiums.filter((p) => PREMIUM_TOTAL.test(p.line));
+    const premium = onlyAmount(totals) ?? grandTotal(totals) ?? onlyAmount(premiums);
     const premiumLine = premiums.find((p) => p.amountMinor === premium?.amountMinor)?.line ?? '';
     const deductible = onlyAmount(amountsFor(lines, DEDUCTIBLE));
 
@@ -184,7 +198,7 @@ export function readPolicy(text: string): PolicySuggestion {
         currency,
         deductibleMinor: deductible?.amountMinor ?? null,
         premiumMinor: premium?.amountMinor ?? null,
-        premiumPeriod: premium ? periodIn(premiumLine) : null,
+        premiumPeriod: premium ? (periodIn(premiumLine) ?? periodIn(lines.find((l) => PREMIUM_HEAD.test(l)) ?? '')) : null,
         endDate,
         // A date after the end of the policy was misread.
         cancelBy: cancelBy && endDate && cancelBy > endDate ? null : cancelBy,

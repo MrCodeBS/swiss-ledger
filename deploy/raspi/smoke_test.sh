@@ -61,6 +61,21 @@ done
 [ -f scans/done/smoke-test.jpg ] || { echo "FAIL: the scan was not imported" >&2; exit 1; }
 curl -fsS -b "$WORK/cookies" "$BASE/api/documents/3/file" | cmp - test/files/qr-invoice.jpg || { echo "FAIL: the scan is not in the archive" >&2; exit 1; }
 
+curl -fsS -b "$WORK/cookies" "$BASE/api/documents/3/text" | grep -q 'Rechnungsnummer' || { echo "FAIL: the text in the photo was not recognised" >&2; exit 1; }
+
+echo "Uploading a large scan with four pages..."
+docker compose cp test/files/qr-invoice.pdf app:/tmp/page.pdf
+docker compose cp deploy/raspi/make_scan.mjs app:/tmp/make_scan.mjs
+docker compose exec -T app node /tmp/make_scan.mjs /tmp/page.pdf /tmp/scan.pdf
+docker compose cp app:/tmp/scan.pdf "$WORK/scan.pdf"
+ls -l "$WORK/scan.pdf"
+curl -fsS -b "$WORK/cookies" -H 'Content-Type: application/octet-stream' -H 'X-Document: %7B%22filename%22%3A%22scan.pdf%22%7D' \
+    --data-binary "@$WORK/scan.pdf" -w '\nread in %{time_total} seconds\n' "$BASE/api/upload/document"
+curl -fsS -b "$WORK/cookies" "$BASE/api/documents/4/text" > "$WORK/scan.json"
+# The first page of the sample is a work report. grep fails when nothing is found.
+FOUND="$({ grep -o 'Arbeitsrapport' "$WORK/scan.json" || true; } | wc -l)"
+[ "$FOUND" = 4 ] || { echo "FAIL: text was recognised on $FOUND of 4 pages" >&2; docker compose logs --tail 20 app >&2; exit 1; }
+
 echo "Replacing the app container..."
 docker compose up -d --force-recreate --no-deps --wait --wait-timeout 120 app
 login

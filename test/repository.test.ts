@@ -65,6 +65,7 @@ async function runRepositoryContractSuite(repo: VaultRepository): Promise<void> 
     for (const q of ['garantie ewz', '"monate 24"', "' OR 1=1 --"]) assert.deepEqual(await asnsFor(q), [], q);
     assert.deepEqual([...(await repo.searchDocuments('garantie')).snippets], [[1, 'Garantie 24 Monate']]);
     assert.deepEqual((await repo.listDocumentsWithoutText()).map((d) => d.asn), [3]);
+    assert.deepEqual([...(await repo.listEmptyTexts())], []);
 
     const storedDoc = await repo.getDocumentByAsn(2);
     assert.ok(storedDoc);

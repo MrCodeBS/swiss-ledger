@@ -597,6 +597,14 @@ export class PostgresVaultRepository implements VaultRepository {
         return res.rows.map(pgRowToDmsDoc);
     }
 
+    async listEmptyTexts(): Promise<Set<number>> {
+        const res = await this.getPool().query<{ doc_asn: number }>(
+            "SELECT doc_asn FROM document_texts WHERE workspace_id = $1 AND full_text = ''",
+            [this.wsId()],
+        );
+        return new Set(res.rows.map((r) => r.doc_asn));
+    }
+
     async updateDocumentMetadata(asn: number, patch: DocumentMetadataPatch): Promise<DmsDocument | null> {
         const pool = this.getPool();
         const ws = this.wsId();

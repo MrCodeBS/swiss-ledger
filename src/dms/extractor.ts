@@ -183,10 +183,20 @@ const execute = promisify(execFile);
 const runTool: RunTool = async (command, args, timeout) => {
     try {
         return (await execute(command, args, { encoding: 'utf8', timeout, maxBuffer: 8 * 1024 * 1024 })).stdout;
-    } catch {
+    } catch (err) {
+        logFailure(command, err as { code?: unknown; signal?: unknown; killed?: boolean });
         return '';
     }
 };
+
+const logged = new Set<string>();
+/** Without this, a scan that cannot be read looks like an empty page. Each reason is logged once. */
+function logFailure(command: string, { code, signal, killed }: { code?: unknown; signal?: unknown; killed?: boolean }): void {
+    const reason = code === 'ENOENT' ? 'is not installed' : killed ? 'took too long' : `stopped with ${signal ?? code}`;
+    const message = `${command} ${reason}. Text in scans may be missing.`;
+    if (!logged.has(message)) console.warn(message);
+    logged.add(message);
+}
 
 const MAX_OCR_PAGES = 10;
 const OCR_TIME_LIMIT_MS = 90_000;

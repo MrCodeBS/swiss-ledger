@@ -535,6 +535,11 @@ export class SqliteVaultRepository implements VaultRepository {
         return rows.map(rowToDmsDoc);
     }
 
+    async listEmptyTexts(): Promise<Set<number>> {
+        const rows = this.conn().prepare("SELECT doc_asn FROM document_texts WHERE full_text = ''").all() as Array<{ doc_asn: number }>;
+        return new Set(rows.map((r) => r.doc_asn));
+    }
+
     async updateDocumentMetadata(asn: number, patch: DocumentMetadataPatch): Promise<DmsDocument | null> {
         const db = this.conn();
         const existing = await this.getDocumentByAsn(asn);
