@@ -5,6 +5,7 @@ import { checkAuditLog } from '../src/audit/audit-log.ts';
 import { rollupStatementWithCobol } from '../src/cobol/client.ts';
 import { triageInvoicesWithCobol } from '../src/cobol/invoice-format.ts';
 import { parseCamt053Xml } from '../src/connectors/camt053-parser.ts';
+import { parseRevolut } from '../src/connectors/revolut-parser.ts';
 import { createVaultRepository, SEED_TRIAGE_INVOICES } from '../src/db/factory.ts';
 import type { VaultRepository } from '../src/db/repository.ts';
 import type { InsurancePolicy } from '../src/insurance/policy.ts';
@@ -27,6 +28,14 @@ async function runRepositoryContractSuite(repo: VaultRepository): Promise<void> 
 
     const accounts = await repo.listAccounts();
     assert.ok(accounts.some((a) => a.iban === 'CH9300762011623852957' && a.closingBalanceMinor === 384270n));
+
+    // Revolut has no IBAN, and an older file must not replace a newer balance.
+    const revolut = (date: string, balance: string) => parseRevolut(Buffer.from(
+        `Type,Product,Started Date,Completed Date,Description,Amount,Fee,Currency,State,Balance\nCARD_PAYMENT,Current,${date} 09:00:00,${date} 10:00:00,Bar,-5.00,0.00,USD,COMPLETED,${balance}`,
+    ), 'revolut.csv').statement;
+    for (const [date, balance] of [['2026-11-03', '95.00'], ['2026-10-03', '40.00']]) assert.equal((await repo.upsertStatement(revolut(date, balance), true)).insertedTransactions, 1);
+    const revolutAccount = (await repo.listAccounts()).find((a) => a.bankId === 'revolut');
+    assert.deepEqual([revolutAccount?.iban, revolutAccount?.closingBalanceMinor, revolutAccount?.balanceAsOf, revolutAccount?.txCount], ['REVOLUT-USD', 9500n, '2026-11-03', 2]);
 
     const docs = scanInboxDocuments('fixtures/dms-inbox');
     const docRes = await repo.insertDocuments(docs);
