@@ -93,6 +93,35 @@ test('compares a month with the ones before and leaves out transfers between own
     assert.equal(gap[0].categories[0].averageMinor, 10000n);
 });
 
+const cardBill = (asn: number, lines: string[], due: string) => ({ asn, text: ['Swisscard AECS GmbH', 'Statement date 20.12.2026', `Balance in our favour CHF ${due}`, ...lines].join('\n') });
+const NOVEMBER = cardBill(1, ['24.10.2026   COOP-1234 MUSTERWIL   10.00', '02.11.2026   COOP-1234 MUSTERWIL   30.00', '20.11.2026   BEISPIEL KINO, ZUERICH   20.00'], '60.00');
+const DECEMBER = cardBill(2, ['24.11.2026   COOP-1234 MUSTERWIL   10.00', '28.11.2026   YOUR PAYMENT – THANK YOU   60.00', '05.12.2026   VENDING, ZUERICH   2.50', '05.12.2026   VENDING, ZUERICH   2.50'], '15.00');
+
+test('card bills are counted by their charges', () => {
+    const [december, november] = spendingByMonth([], [], [NOVEMBER, DECEMBER]);
+    // The same drink twice on one bill was bought twice.
+    assert.deepEqual([december.month, december.outMinor], ['2026-12', 500n]);
+    assert.deepEqual([november.month, november.outMinor], ['2026-11', 6000n]);
+    assert.deepEqual(november.categories[0].payments.map((p) => [p.name, p.amountMinor, p.card]), [['COOP-1234 MUSTERWIL', 3000n, true], ['COOP-1234 MUSTERWIL', 1000n, true]]);
+    // October is only covered from the 24th, so it is no month to compare with.
+    assert.equal(november.categories[0].averageMinor, null);
+    assert.equal(december.categories.find((c) => c.category === 'GROCERIES')?.averageMinor, 4000n);
+    // A scan of the same bill adds nothing.
+    assert.deepEqual(spendingByMonth([], [], [NOVEMBER, DECEMBER, { ...DECEMBER, asn: 3 }]), [december, november, ...spendingByMonth([], [], [NOVEMBER, DECEMBER]).slice(2)]);
+});
+
+test('the payment of a card bill does not count again', () => {
+    const paid = [
+        tx('2026-11-02', 'Swisscard AECS GmbH', 7770n),
+        tx('2026-11-28', 'Swisscard AECS GmbH', 6000n),
+        tx('2027-01-10', 'Swisscard AECS GmbH', 1500n),
+    ];
+    const months = spendingByMonth(paid, ['CH1'], [NOVEMBER, DECEMBER]);
+    // The bill paid on 2 November was not uploaded, so its payment is all there is to count.
+    assert.deepEqual(months.map((m) => [m.month, m.outMinor, m.cardBills]), [['2026-12', 500n, 0], ['2026-11', 13770n, 1], ['2026-10', 1000n, 0]]);
+    assert.deepEqual(spendingByMonth(paid, ['CH1']).map((m) => [m.month, m.outMinor]), [['2027-01', 1500n], ['2026-11', 13770n]]);
+});
+
 test('the server lists spending from the uploaded statements', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'spending-'));
     const server = createSinghGlobalServer({ sqlitePath: join(dir, 'x.sqlite'), vaultDir: join(dir, 'vault') });
@@ -103,6 +132,10 @@ test('the server lists spending from the uploaded statements', async () => {
         const { months } = (await res.json()) as { months: Array<{ month: string; outSwiss: string; categories: Array<{ category: string; amount: string }> }> };
         const november = months.find((m) => m.month === '2026-11');
         assert.ok(november?.categories.some((c) => c.category === 'GROCERIES' && c.amount === '64.50'));
+        const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api`;
+        await fetch(`${base}/upload/document`, { method: 'POST', body: JSON.stringify({ filename: 'karte.txt', contentBase64: Buffer.from('Swisscard AECS GmbH\n05.03.2025   Coop Zürich   12.30').toString('base64') }) });
+        const after = (await (await fetch(`${base}/spending`)).json()) as { months: Array<{ month: string; outSwiss: string }> };
+        assert.equal(after.months.find((m) => m.month === '2025-03')?.outSwiss, '12.30');
     } finally {
         server.closeAllConnections();
         await new Promise<void>((resolve) => server.close(() => resolve()));

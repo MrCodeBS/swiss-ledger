@@ -39,7 +39,7 @@ function entryLines(text: string): string[] {
     return entries;
 }
 
-/** What was paid with the card. Payments to the card company and refunds are left out. */
+/** What was paid with the card on one statement. Payments to the card company and refunds are left out. */
 export function cardCharges(text: string): CardCharge[] {
     if (!CARD_STATEMENT.test(text)) return [];
     const charges: CardCharge[] = [];
@@ -54,4 +54,42 @@ export function cardCharges(text: string): CardCharge[] {
         if (name && amountMinor > 0n) charges.push({ date, name, currency: (amount[1] ?? 'CHF') as Currency, amountMinor });
     }
     return charges;
+}
+
+export interface CardStatement {
+    asn: number;
+    text: string;
+}
+
+/** The charges of all statements. The same statement can be there as a PDF and as a scan. */
+export function chargesOnce(documents: readonly CardStatement[]): Array<CardCharge & { asn: number }> {
+    const counted = new Map<string, number>();
+    const charges: Array<CardCharge & { asn: number }> = [];
+    for (const { asn, text } of documents) {
+        const here = new Map<string, number>();
+        for (const charge of cardCharges(text)) {
+            const key = `${charge.date}|${charge.name}|${charge.currency}|${charge.amountMinor}`;
+            const nth = (here.get(key) ?? 0) + 1;
+            here.set(key, nth);
+            // Twice on one statement was bought twice. Twice on two statements is the same purchase.
+            if (nth <= (counted.get(key) ?? 0)) continue;
+            counted.set(key, nth);
+            charges.push({ ...charge, asn });
+        }
+    }
+    return charges;
+}
+
+const MAX_DAYS_TO_PAY = 60;
+
+/** Finds the statement a payment to the card company was for: its amount is printed there and it came after the last charge. */
+export function paidStatements(documents: readonly CardStatement[]): (payment: { date: string; amountMinor: bigint }) => boolean {
+    const statements = documents.flatMap(({ text }) => {
+        const last = cardCharges(text).reduce((latest, c) => (c.date > latest ? c.date : latest), '');
+        if (!last) return [];
+        const amounts = new Set(Array.from(text.matchAll(/(?<![\d.'’])(\d{1,3}(?:['’]\d{3})+|\d+)\.(\d{2})(?![\d.])/g), (m) => BigInt(m[1].replace(/\D/g, '') + m[2])));
+        return [{ last, amounts }];
+    });
+    return ({ date, amountMinor }) =>
+        statements.some(({ last, amounts }) => amounts.has(amountMinor) && date >= last && (Date.parse(date) - Date.parse(last)) / 86_400_000 <= MAX_DAYS_TO_PAY);
 }

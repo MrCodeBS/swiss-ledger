@@ -14,7 +14,7 @@ const RULES: Array<[SpendingCategory, RegExp]> = [
     ['TRANSPORT', /\bsbb\b|\bcff\b|\bffs\b|\bzvv\b|\bvbz\b|\bbls\b|postauto|parking|parkhaus|tankstelle|\bshell\b|\bavia\b|\bsocar\b|\btamoil\b|\buber\b|\btaxi\b|\btcs\b|fahrschule|strassenverkehrsamt/i],
     ['SHOPPING', /digitec|galaxus|zalando|amazon|\bikea\b|\bmanor\b|h&m|\bzara\b|decathlon|interdiscount|mediamarkt|ricardo|temu|aliexpress/i],
     ['LEISURE', /netflix|spotify|disney|\bsteam\b|playstation|nintendo|kino|theater|museum|fitness|ticketcorner|hotel|booking\.com|airbnb|\bswiss air|easyjet/i],
-    ['CARD', /viseca|swisscard|cembra|cornèr|corner card|kreditkarte|credit card|mastercard|\bvisa\b/i],
+    ['CARD', /viseca|swisscard|cembra|cornèr|corner card|american express|kreditkarte|credit card|mastercard|\bvisa\b/i],
     ['CASH', /bancomat|\bpostomat\b|bargeld|barbezug|geldautomat|\batm\b|cash withdrawal/i],
 ];
 
