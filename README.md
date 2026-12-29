@@ -30,6 +30,7 @@ Open the address it prints, usually http://127.0.0.1:3000. The demo uses invente
 - **Checks every uploaded invoice**: IBAN, Swiss company number (UID), QR reference, VAT total, dates and duplicates. Problems, and amounts above 5'000, put the invoice on hold until you approve it, and anything it could not read is listed instead of counted as checked.
 - **Looks up the company in Zefix**, the Swiss commercial register. If the number belongs to a company the invoice doesn't name, the invoice goes on hold.
 - **Shows what you spend**: per month and by type, such as groceries or insurance, compared with the months before. Transfers between your own accounts are left out.
+- **Lists subscriptions and other running costs** per month and year. It finds them in your bank and credit card statements, bills, policies and contracts.
 - **Lists all your banks**: those with uploaded statements, and those that only appear in your documents.
 - **Lists your insurance policies**: what each one covers, up to which amount, what is excluded, the deductible, the premium, the yearly total and the last day to cancel. An uploaded policy is suggested, even if it was filed under another category, and nothing counts until you check and save it.
 - **Keeps policies up to date**: renewals and bills are matched to the policy you have. The app asks when you seem to have changed the insurer, and warns when two policies cover the same.
@@ -52,7 +53,7 @@ flowchart LR
     Vault --> Export
 ```
 
-The TypeScript app runs directly on Node.js without a framework. Thirteen small COBOL programs handle ledger totals, settlement, invoice checks, the document catalog, classification, insurance dates and premiums, matching policies with their renewals and bills, the tax-year totals, spending per month, running balances, how long to keep a document, and the check of the history. The Docker image includes them. Without a COBOL compiler, the app uses its TypeScript versions instead.
+The TypeScript app runs directly on Node.js without a framework. Fourteen small COBOL programs handle ledger totals, settlement, invoice checks, the document catalog, classification, insurance dates and premiums, matching policies with their renewals and bills, the tax-year totals, spending per month, running costs, running balances, how long to keep a document, and the check of the history. The Docker image includes them. Without a COBOL compiler, the app uses its TypeScript versions instead.
 
 ### Design decisions
 
@@ -123,6 +124,8 @@ CI also compiles and tests the COBOL programs, runs the storage tests against Po
 - Bank alert emails can be read from `.eml` files, but there is no live mailbox connection.
 - Policy details are read by keyword from German and English documents and have not been tested on real policies. When it is unclear which column an amount belongs to, it stays empty. A kind marked "Not found" can still be insured, for example accidents through an employer.
 - Spending is sorted by the name of who was paid. What the app does not know is listed as "Other". A credit card bill counts as one payment, and refunds count as money in.
+- Credit card statements are uploaded as documents and have not been tested with a real one yet. Only the regular charges are used, for the running costs. Under spending, the card bill stays one payment.
+- Running costs are found by amount and date. A monthly payment needs three months of statements or bills, a yearly one two years. A price that only stands in the text of a contract is listed but not added to the total.
 - A change of insurer or double insurance is only a question to you. The app does not cancel anything.
 - The cancel-by date is worked out from the end date and notice period, so check it against your contract. For health insurance it is filled in: basic insurance (KVG) by the last working day of November, supplementary insurance (VVG) with the usual three months. Only the conditions of your insurer say what applies to the VVG part. The app does not send reminders.
 - The tax export records your own data. It is not tax advice.

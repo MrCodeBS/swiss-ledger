@@ -24,6 +24,7 @@ import { foldAscii } from '../dms/classification-rules.ts';
 import { DMS_DOC_TYPES, type DmsDocType, type DmsDocument, type GuessedField } from '../dms/vault.ts';
 import { formatMinor, formatSwissMinor, parseDecimalToMinor } from '../domain/money.ts';
 import { buildTaxYearExport, listExportYears } from '../export/tax-year.ts';
+import { runningCosts } from '../running-costs/overview.ts';
 import { spendingByMonth } from '../spending/months.ts';
 import { bankIn, listBanks } from '../domain/banks.ts';
 import { localDate } from '../domain/local-date.ts';
@@ -1048,6 +1049,22 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
                         tags: saved.tags,
                         archivePath: saved.storagePath,
                     },
+                });
+                return;
+            }
+
+            if (method === 'GET' && pathname === '/api/running-costs') {
+                const { documents } = await repo.searchDocuments('');
+                const { items, totals } = runningCosts({
+                    transactions: await repo.listTransactions(),
+                    ownIbans: (await repo.listAccounts()).map((a) => a.iban),
+                    policies: await repo.listPolicies(),
+                    documents: await Promise.all(documents.map(async (d) => ({ ...d, text: (await repo.getDocumentText(d.asn)) ?? '' }))),
+                    today: localDate(),
+                });
+                sendJson(res, 200, {
+                    items: items.map(({ amountMinor, yearlyMinor, ...item }) => ({ ...item, amountSwiss: formatSwissMinor(amountMinor), yearlySwiss: formatSwissMinor(yearlyMinor) })),
+                    totals: totals.map((t) => ({ currency: t.currency, monthlySwiss: formatSwissMinor(t.monthlyMinor), yearlySwiss: formatSwissMinor(t.yearlyMinor) })),
                 });
                 return;
             }

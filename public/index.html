@@ -203,6 +203,18 @@
             <section class="panel" data-panel="spending">
                 <div class="panel-head">
                     <div>
+                        <span class="card-title">RUNNING COSTS</span>
+                        <div class="mono" id="costs-summary" style="font-size: 0.78rem; color: var(--ink-2); margin-top: 4px;"></div>
+                    </div>
+                </div>
+                <p class="hidden" id="costs-empty">Nothing here yet. Subscriptions and other regular payments are found in bank and credit card statements, bills, policies and contracts. A monthly payment is recognised after three months.</p>
+                <div id="costs-list"></div>
+                <p class="kinds-note hidden" id="costs-note">Found by amount and date, so some may be missing. Upload your credit card statements too, because the bank only shows the card bill as one payment. Groceries, eating out and cash are left out.</p>
+            </section>
+
+            <section class="panel" data-panel="spending">
+                <div class="panel-head">
+                    <div>
                         <span class="card-title" id="spending-heading">SPENDING</span>
                         <div class="mono" id="spending-summary" style="font-size: 0.78rem; color: var(--ink-2); margin-top: 4px;"></div>
                     </div>
@@ -1260,6 +1272,7 @@
 
             allDocuments = data.dms.documents;
             void loadInsurance();
+            void loadCosts();
             void loadSpending();
             document.getElementById('logout-form').classList.toggle('hidden', !data.signedIn);
             const failedScans = document.getElementById('failed-scans');
@@ -1453,6 +1466,7 @@
             });
             if (!res.ok) window.alert((await res.json()).error || 'Not saved');
             await loadInsurance();
+            void loadCosts();
         }
 
         const premiumText = (p) => [p.currency, p.premiumSwiss, PERIOD_LABELS[p.premiumPeriod]].filter(Boolean).join(' ');
@@ -1637,6 +1651,44 @@
             document.getElementById('spending-list').replaceChildren(...(month ? month.categories.map((c) => spendingRow(c, month.currency, largest)) : []));
         }
 
+        const COST_SOURCES = {
+            BANK: 'Paid from your account',
+            CARD: 'Paid by credit card',
+            BILLS: 'From your bills',
+            POLICY: 'Premium of your policy',
+            DOCUMENT: 'Price in a document, not in the total',
+        };
+
+        function costRow(cost) {
+            const row = el('li', 'cost-row');
+            const name = row.appendChild(el('span', 'spend-name', cost.name));
+            if (!cost.counted) name.append(' ', el('span', 'badge badge-warn', 'Please check'));
+            else if (cost.varies) name.append(' ', el('span', 'badge', 'Amount changes'));
+            row.appendChild(el('span', 'spend-amount', `${cost.currency} ${cost.amountSwiss} ${PERIOD_LABELS[cost.interval]}`));
+            const source = row.appendChild(el('small', 'cost-source', COST_SOURCES[cost.source]));
+            if (cost.lastDate) source.append(`, last on ${cost.lastDate}`);
+            if (cost.asn) source.append(' · ', documentLink(cost.asn));
+            if (cost.interval !== 'YEAR') row.appendChild(el('small', 'cost-year', `${cost.currency} ${cost.yearlySwiss} per year`));
+            return row;
+        }
+
+        async function loadCosts() {
+            const { items, totals } = await (await api('/api/running-costs')).json();
+            document.getElementById('costs-empty').classList.toggle('hidden', items.length > 0);
+            document.getElementById('costs-note').classList.toggle('hidden', items.length === 0);
+            document.getElementById('costs-summary').replaceChildren(...totals.map((t) =>
+                el('div', '', `${t.currency} ${t.monthlySwiss} per month · ${t.currency} ${t.yearlySwiss} per year`)));
+            const groups = [
+                ['Subscriptions', items.filter((i) => i.subscription)],
+                ['Fixed costs', items.filter((i) => !i.subscription)],
+            ];
+            document.getElementById('costs-list').replaceChildren(...groups.filter(([, costs]) => costs.length > 0).flatMap(([title, costs]) => {
+                const list = el('ul', 'cost-list');
+                list.append(...costs.map(costRow));
+                return [el('h3', 'cost-heading', title), list];
+            }));
+        }
+
         async function loadSpending() {
             const chosen = spendingMonth.value;
             spendingMonths = (await (await api('/api/spending')).json()).months;
@@ -1797,6 +1849,7 @@
                 if (!res.ok) throw new Error(data.error || 'Not saved');
                 policyDialog.close();
                 await loadInsurance();
+                void loadCosts();
             } catch (err) {
                 policyStatus.textContent = err instanceof Error ? err.message : 'Not saved';
                 policyStatus.scrollIntoView({ block: 'nearest' });
