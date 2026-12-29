@@ -108,7 +108,7 @@
                 <div class="dropzone" id="auto-dropzone">
                     <span class="dropzone-text">Drop files or whole folders anywhere on this page. Bank statements too.</span>
                     <div class="dropzone-buttons">
-                        <input type="file" id="quick-drop-input" multiple accept=".pdf,.png,.jpg,.jpeg,.spc,.txt,.eml,.md,.xml" hidden />
+                        <input type="file" id="quick-drop-input" multiple accept=".pdf,.png,.jpg,.jpeg,.spc,.txt,.eml,.md,.xml,.csv,.xlsx" hidden />
                         <input type="file" id="folder-input" webkitdirectory hidden />
                         <input type="file" id="photo-input" accept="image/jpeg" capture="environment" hidden />
                         <button type="button" class="btn touch-only" id="photo-btn">Take Photo</button>
@@ -298,7 +298,7 @@
 
                 <div class="field">
                     <label for="upload-file">File</label>
-                    <input type="file" id="upload-file" required accept=".pdf,.png,.jpg,.jpeg,.spc,.txt,.eml,.xml" />
+                    <input type="file" id="upload-file" required accept=".pdf,.png,.jpg,.jpeg,.spc,.txt,.eml,.xml,.csv,.xlsx" />
                 </div>
 
                 <div id="statement-fields" class="hidden">
@@ -310,6 +310,7 @@
                             <option value="postfinance">PostFinance</option>
                             <option value="raiffeisen">Raiffeisen</option>
                             <option value="valiant">Valiant</option>
+                            <option value="revolut">Revolut (Excel or CSV)</option>
                         </select>
                     </div>
                 </div>
@@ -782,7 +783,7 @@
         });
 
         const DOCUMENT_FILE = /\.(pdf|png|jpe?g|spc|txt|eml|md)$/i;
-        const STATEMENT_FILE = /\.xml$/i;
+        const STATEMENT_FILE = /\.(xml|csv|xlsx)$/i;
         const SYSTEM_FILE = /^(\..*|thumbs\.db|desktop\.ini)$/i;
 
         const resultsEl = document.getElementById('sort-results');
@@ -792,6 +793,18 @@
         let failed = [];
         let doneCount = 0;
         let uploading = false;
+
+        const BANK_LABELS = { zkb: 'ZKB', ubs: 'UBS', postfinance: 'PostFinance', raiffeisen: 'Raiffeisen', valiant: 'Valiant', revolut: 'Revolut' };
+
+        function statementResult(data) {
+            if (data.duplicate) return 'Statement already imported';
+            return [
+                `${BANK_LABELS[data.bankId] || data.bankId} statement`,
+                `${data.insertedTransactions} new ${data.insertedTransactions === 1 ? 'entry' : 'entries'}`,
+                data.skipped > 0 && `${data.skipped} pending, reverted or pocket ${data.skipped === 1 ? 'row' : 'rows'} left out`,
+                data.brokenOn && `balances do not add up from ${data.brokenOn}, so an entry may be missing`,
+            ].filter(Boolean).join(' · ');
+        }
 
         async function sendFile(file) {
             const isStatement = STATEMENT_FILE.test(file.name);
@@ -807,9 +820,7 @@
             const data = await res.json();
             if (res.status === 401) queue = [];
             if (!res.ok) throw new Error(data.error || 'not saved');
-            if (isStatement) {
-                return data.duplicate ? 'statement already imported' : `${data.bankId.toUpperCase()} statement · ${data.insertedTransactions} new entries`;
-            }
+            if (isStatement) return statementResult(data);
             const asn = `ASN-${String(data.document.asn).padStart(6, '0')}`;
             if (data.restored) return `back from the trash (${asn})`;
             if (data.duplicate) return `already archived (${asn})`;
@@ -949,7 +960,7 @@
                     });
                     const data = await res.json();
                     if (!res.ok) throw new Error(data.error || 'Upload failed');
-                    statusEl.textContent = data.duplicate ? 'Statement already imported.' : 'Statement imported.';
+                    showResult(`${file.name} — ${statementResult(data)}`, Boolean(data.brokenOn));
                 } else {
                     const res = await sendDocument(file, {
                         docType: document.getElementById('doc-type').value,
@@ -1231,7 +1242,7 @@
             failedScans.textContent = `Scans that could not be read: ${data.failedScans}. They are in the "failed" folder.`;
             document.getElementById('kpi-liquidity').textContent = `CHF ${data.totalLiquiditySwiss}`;
             document.getElementById('kpi-accounts-note').textContent =
-                `${data.accounts.length} accounts`;
+                [...(data.otherBalances || []).map((b) => `+ ${b.currency} ${b.amount}`), `${data.accounts.length} ${data.accounts.length === 1 ? 'account' : 'accounts'}`].join(' · ');
             document.getElementById('kpi-dms-count').textContent = String(data.dms.documents.length);
             document.getElementById('kpi-dms-volume').textContent = `CHF ${data.dms.totalSwiss} total`;
             document.getElementById('kpi-matched').textContent =
@@ -1252,7 +1263,7 @@
             strip.innerHTML = '';
             for (const acct of data.accounts) {
                 const cell = el('div', 'account-cell');
-                cell.appendChild(el('span', 'card-title', `${acct.bankId.toUpperCase()} · ${acct.iban}`));
+                cell.appendChild(el('span', 'card-title', acct.bankId === 'revolut' ? `REVOLUT · ${acct.currency}` : `${acct.bankId.toUpperCase()} · ${acct.iban}`));
                 cell.appendChild(el('div', 'account-balance', `${acct.currency} ${acct.closingBalanceSwiss}`));
                 const meta = el('div', 'account-meta');
                 meta.appendChild(el('span', acct.balanced ? 'badge badge-pos' : 'badge badge-neg', acct.balanced ? 'Reconciled' : 'Mismatch'));

@@ -340,4 +340,24 @@ check_spending 'TX|2026-13|DBIT|CHF|OTHER|1.00' 'ERROR|MONTH' 8
 check_spending 'TX|2026-11|OUT|CHF|OTHER|1.00' 'ERROR|DIRECTION' 8
 check_spending 'TX|2026-11|DBIT|CHF|OTHER|x' 'ERROR|AMOUNT' 8
 
+# Running balance: every balance must follow from the row before.
+check_balance() {
+    local got rc=0
+    got="$(printf '%s\n' "$1" | "$BIN_DIR/running_balance")" || rc=$?
+    [ "$got" = "$2" ] && [ "$rc" -eq "$3" ] || { echo "Balance: expected RC=$3 and $2, got RC=$rc and $got" >&2; exit 1; }
+}
+check_balance 'ROW|200.00|250.00
+ROW|-12.50|237.50
+ROW|-300.00|-62.50' 'OPENING|50.00
+CLOSING|-62.50
+END|3' 0
+check_balance 'ROW|1.00|1.00
+ROW|-0.01|0.98
+ROW|1.00|9.00' 'OPENING|0.00
+CLOSING|9.00
+BREAK|2
+END|3' 0
+check_balance 'ROW|x|1.00' 'ERROR|AMOUNT' 8
+check_balance 'ROW|1.00' 'ERROR|BALANCE' 8
+
 echo "cobol-ledger tests passed"

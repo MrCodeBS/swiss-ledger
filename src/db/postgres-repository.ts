@@ -141,6 +141,18 @@ export class PostgresVaultRepository implements VaultRepository {
             )`,
         );
 
+        await this.pool.query(
+            `DO $$ BEGIN
+                IF NOT EXISTS (
+                    SELECT 1 FROM pg_constraint
+                    WHERE conrelid = 'bank_connections'::regclass AND contype = 'c' AND pg_get_constraintdef(oid) LIKE '%revolut%'
+                ) THEN
+                    ALTER TABLE bank_connections DROP CONSTRAINT IF EXISTS bank_connections_bank_id_check;
+                    ALTER TABLE bank_connections ADD CONSTRAINT bank_connections_bank_id_check
+                        CHECK (bank_id IN ('zkb', 'ubs', 'postfinance', 'raiffeisen', 'valiant', 'revolut'));
+                END IF;
+            END $$`,
+        );
         await this.pool.query('ALTER TABLE documents ADD COLUMN IF NOT EXISTS deleted_at TEXT');
         await this.pool.query('ALTER TABLE documents ADD COLUMN IF NOT EXISTS guessed TEXT');
         await this.pool.query(
@@ -214,8 +226,9 @@ export class PostgresVaultRepository implements VaultRepository {
             `INSERT INTO bank_accounts (workspace_id, bank_connection_id, iban, currency, label, current_balance_minor, balance_as_of)
              VALUES ($1, $2, $3, $4, $5, $6, $7)
              ON CONFLICT (workspace_id, iban, currency) DO UPDATE SET
-               current_balance_minor = EXCLUDED.current_balance_minor,
-               balance_as_of = EXCLUDED.balance_as_of
+               current_balance_minor = CASE WHEN EXCLUDED.balance_as_of < bank_accounts.balance_as_of
+                   THEN bank_accounts.current_balance_minor ELSE EXCLUDED.current_balance_minor END,
+               balance_as_of = GREATEST(bank_accounts.balance_as_of, EXCLUDED.balance_as_of)
              RETURNING id`,
             [ws, connId, statement.accountIban, statement.currency, statement.bankId.toUpperCase(), closeMinor, balanceAsOf],
         );
@@ -234,9 +247,9 @@ export class PostgresVaultRepository implements VaultRepository {
         } else {
             const jobRes = await pool.query<{ id: string }>(
                 `INSERT INTO ingestion_jobs (workspace_id, bank_connection_id, source_type, source_name, file_sha256, status, entries_count)
-                 VALUES ($1, $2, 'camt053_xml', $3, $4, 'processed', $5)
+                 VALUES ($1, $2, $6, $3, $4, 'processed', $5)
                  RETURNING id`,
-                [ws, connId, statement.sourceFile, statement.fileSha256, statement.transactions.length],
+                [ws, connId, statement.sourceFile, statement.fileSha256, statement.transactions.length, statement.bankId === 'revolut' ? 'bank_csv' : 'camt053_xml'],
             );
             jobId = jobRes.rows[0].id;
         }

@@ -11,6 +11,7 @@ import { yearlyPremiumsWithCobol } from '../cobol/insurance.ts';
 import { checkItemsWithCobol, matchDocumentsWithCobol } from '../cobol/policy.ts';
 import { checkRetentionWithCobol } from '../cobol/retention.ts';
 import { parseCamt053Xml, readStatementIban } from '../connectors/camt053-parser.ts';
+import { parseRevolut, type RevolutFile } from '../connectors/revolut-parser.ts';
 import { type CompanyRegister, ZefixRegister } from '../connectors/zefix.ts';
 import { createVaultRepository, rematchAllStoredDocuments, seedRepositoryFromFixtures } from '../db/factory.ts';
 import type { DocumentSort, StoredInvoiceCheck, VaultRepository } from '../db/repository.ts';
@@ -199,7 +200,7 @@ function contentTypeForFile(filename: string): string {
 
 function normalizeBankId(raw: string): BankId {
     const lower = raw.trim().toLowerCase();
-    if (lower === 'zkb' || lower === 'ubs' || lower === 'postfinance' || lower === 'raiffeisen' || lower === 'valiant') {
+    if (lower === 'zkb' || lower === 'ubs' || lower === 'postfinance' || lower === 'raiffeisen' || lower === 'valiant' || lower === 'revolut') {
         return lower;
     }
     throw new Error(`Unsupported Swiss bank id: ${raw}`);
@@ -667,10 +668,8 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
                     bankDocs.push({ asn, docType, correspondent, text: needsText ? ((await repo.getDocumentText(asn)) ?? '') : '' });
                 }
 
-                let totalLiquidityMinor = 0n;
-                for (const acct of accounts) {
-                    totalLiquidityMinor += acct.closingBalanceMinor;
-                }
+                const balances = new Map<Currency, bigint>();
+                for (const { currency, closingBalanceMinor } of accounts) balances.set(currency, (balances.get(currency) ?? 0n) + closingBalanceMinor);
 
                 sendJson(res, 200, {
                     brand: 'SINGH GLOBAL',
@@ -680,7 +679,10 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
                     backup: backupDir
                         ? { lastAt: readLastBackup(backupDir)?.finishedAt ?? null, error: backupError, sameDisk: isSameDisk(vaultDir, backupDir) }
                         : null,
-                    totalLiquiditySwiss: formatSwissMinor(totalLiquidityMinor),
+                    totalLiquiditySwiss: formatSwissMinor(balances.get('CHF') ?? 0n),
+                    otherBalances: Array.from(balances, ([currency, minor]) => ({ currency, amount: formatSwissMinor(minor) }))
+                        .filter((b) => b.currency !== 'CHF')
+                        .sort((a, b) => a.currency.localeCompare(b.currency)),
                     exportYears: await listExportYears(repo),
                     categoryCounts,
                     toCheck: search.documents.filter((d) => d.guessed?.length).length,
@@ -900,27 +902,35 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
 
             if (method === 'POST' && pathname === '/api/upload/statement') {
                 const body = await readJsonBody<{ bankId?: string; filename?: string; contentBase64?: string; xml?: string }>(req);
-                const xml = body.xml ?? (body.contentBase64 ? Buffer.from(body.contentBase64, 'base64').toString('utf8') : '');
+                const file = Buffer.from(body.xml ?? body.contentBase64 ?? '', body.xml === undefined ? 'base64' : 'utf8');
+                const xml = file.toString('utf8');
                 if (!xml.trim()) {
-                    sendJson(res, 400, { error: 'Missing XML statement content' });
+                    sendJson(res, 400, { error: 'Missing statement content' });
                     return;
                 }
-                const bankId = body.bankId ? normalizeBankId(body.bankId) : bankFromIban(readStatementIban(xml));
+                // Banks send XML. Anything else can only be the Excel or CSV file from Revolut.
+                const isXml = /^\ufeff?\s*</.test(xml);
+                const bankId = !isXml ? 'revolut' : body.bankId ? normalizeBankId(body.bankId) : bankFromIban(readStatementIban(xml));
                 if (!bankId) {
                     sendJson(res, 400, { error: 'Bank not recognised. Use the Upload button and choose the bank.' });
                     return;
                 }
-                const safeName = toSafeName(body.filename ?? `${bankId}-statement.xml`);
+                if (isXml && bankId === 'revolut') {
+                    sendJson(res, 400, { error: 'Revolut statements are Excel or CSV files. Choose the bank this XML file is from.' });
+                    return;
+                }
+                const safeName = toSafeName(body.filename ?? `${bankId}-statement.${isXml ? 'xml' : 'csv'}`);
 
                 const originalsDir = join(vaultDir, 'originals');
                 mkdirSync(originalsDir, { recursive: true });
-                const shaPrefix = createHash('sha256').update(xml).digest('hex').slice(0, 12);
+                const shaPrefix = createHash('sha256').update(file).digest('hex').slice(0, 12);
                 const storedPath = join(originalsDir, `${shaPrefix}_${safeName}`);
-                writeFileSync(storedPath, xml, 'utf8');
+                const revolut: RevolutFile | null = isXml ? null : parseRevolut(file, storedPath);
+                writeFileSync(storedPath, file);
 
-                const parsed = parseCamt053Xml(xml, bankId, storedPath);
-                const rollup = rollupStatementWithCobol(parsed);
-                const upsert = await repo.upsertStatement(parsed, rollup.balanced);
+                const parsed = revolut?.statement ?? parseCamt053Xml(xml, bankId, storedPath);
+                const balanced = rollupStatementWithCobol(parsed).balanced && !revolut?.brokenOn;
+                const upsert = await repo.upsertStatement(parsed, balanced);
                 await rematchAllStoredDocuments(repo);
                 await repo.recordAudit({
                     actorType: 'user',
@@ -933,8 +943,10 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
                     duplicate: upsert.duplicate,
                     bankId,
                     iban: parsed.accountIban,
-                    balanced: rollup.balanced,
+                    balanced,
                     insertedTransactions: upsert.insertedTransactions,
+                    ...(revolut && { skipped: revolut.skipped }),
+                    ...(revolut?.brokenOn && { brokenOn: revolut.brokenOn }),
                 });
                 return;
             }

@@ -31,6 +31,7 @@ const BANK_NAMES: Record<BankId, string> = {
     postfinance: 'PostFinance',
     raiffeisen: 'Raiffeisen',
     valiant: 'Valiant',
+    revolut: 'Revolut',
 };
 
 /** Letters a bank also sends to people who have no account there. */

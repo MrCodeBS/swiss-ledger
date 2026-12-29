@@ -19,6 +19,7 @@ Open the address it prints, usually http://127.0.0.1:3000. The demo uses invente
 ## What it does
 
 - **Imports bank statements** in the ISO 20022 `CAMT.053` format (versions 04 and 08) and checks that opening balance, entries and closing balance add up.
+- **Imports Revolut statements** from the Excel or CSV file of the Revolut app, in English or German. Pending and reverted payments are left out, and a gap in the balances is reported.
 - **Takes whole folders.** Drop files or folders anywhere on the page, or take a photo with your phone. Bank statements and documents can be mixed.
 - **Sorts documents.** It detects the category, sender, date, amount and tags of each one. You can correct any result. If the sender or date isn't in the document, it is marked "Please check" until you save it.
 - **Searches the full text** of every document. "Zurich" also finds Zürich, words can be in any order, and "quotes" find an exact phrase. Each result shows the matching line.
@@ -51,7 +52,7 @@ flowchart LR
     Vault --> Export
 ```
 
-The TypeScript app runs directly on Node.js without a framework. Twelve small COBOL programs handle ledger totals, settlement, invoice checks, the document catalog, classification, insurance dates and premiums, matching policies with their renewals and bills, the tax-year totals, spending per month, how long to keep a document, and the check of the history. The Docker image includes them. Without a COBOL compiler, the app uses its TypeScript versions instead.
+The TypeScript app runs directly on Node.js without a framework. Thirteen small COBOL programs handle ledger totals, settlement, invoice checks, the document catalog, classification, insurance dates and premiums, matching policies with their renewals and bills, the tax-year totals, spending per month, running balances, how long to keep a document, and the check of the history. The Docker image includes them. Without a COBOL compiler, the app uses its TypeScript versions instead.
 
 ### Design decisions
 
@@ -116,7 +117,9 @@ CI also compiles and tests the COBOL programs, runs the storage tests against Po
 - Text recognition has not been tested on real scans yet. It reads up to 10 scanned pages of a document and stops after 90 seconds.
 - Correcting the amount or date of a document updates its payment match, but does not repeat the invoice check.
 - Classification uses keywords, so unusual letters may land in the wrong category.
-- The dashboard total adds up balances without converting currencies. The tax export keeps them separate.
+- Currencies are not converted. The dashboard shows francs as the total and other currencies next to it.
+- Revolut files have not been tested with a real export yet. They contain no account number, so there can be one Revolut account per currency. Pockets and currencies other than CHF, EUR and USD are not imported.
+- A transfer between Revolut and another bank is recognised by the amount and the name. If your name is written differently at the two banks, it counts as money in and money out.
 - Bank alert emails can be read from `.eml` files, but there is no live mailbox connection.
 - Policy details are read by keyword from German and English documents and have not been tested on real policies. When it is unclear which column an amount belongs to, it stays empty. A kind marked "Not found" can still be insured, for example accidents through an employer.
 - Spending is sorted by the name of who was paid. What the app does not know is listed as "Other". A credit card bill counts as one payment, and refunds count as money in.
