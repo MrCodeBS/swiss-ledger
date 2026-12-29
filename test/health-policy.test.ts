@@ -5,7 +5,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { classifyAndExtractDocument } from '../src/dms/classifier.ts';
+import { parsePolicyForm } from '../src/insurance/policy.ts';
 import { documentRole, readPolicy } from '../src/insurance/policy-reader.ts';
+import { renewPolicy } from '../src/insurance/renewals.ts';
 import { createSinghGlobalServer } from '../src/web/server.ts';
 
 /** A list of premiums with a subtotal for each part, as Swiss health insurers print it. */
@@ -45,9 +47,17 @@ test('reads a health policy with a list of premiums', () => {
     assert.deepEqual(readPolicy(POLICY), {
         kind: 'HEALTH',
         policyNumber: '11-222-333-444',
-        coverage: null,
+        coverage: [
+            'Valid from 2027-01-01',
+            'Basic (KVG): cancellation must arrive by 2027-11-30',
+            'Supplementary (VVG): cancellation must arrive by 2027-09-30 (usual 3 months, check the AVB)',
+            'Basic (KVG) CHF 300.10, supplementary (VVG) CHF 20.20',
+            'Family doctor: Beispiel Anna, 8000 Zürich',
+            'Zahnpflegeversicherung: 75 % des vom Zahnarzt in Rechnung gestellten Betrages',
+            'Renews by itself unless cancelled',
+        ].join('\n'),
         items: [
-            { name: 'Hausarztversicherung Muster (KVG)', covered: true, limitMinor: null, deductibleMinor: null },
+            { name: 'Hausarztversicherung Muster (KVG)', covered: true, limitMinor: null, deductibleMinor: 30000n },
             { name: 'Zahnpflegeversicherung', covered: true, limitMinor: 200000n, deductibleMinor: null },
             { name: 'Unfall (KVG)', covered: false, limitMinor: null, deductibleMinor: null },
         ],
@@ -56,13 +66,42 @@ test('reads a health policy with a list of premiums', () => {
         premiumMinor: 32030n,
         premiumPeriod: 'MONTH',
         endDate: '2027-12-31',
-        cancelBy: null,
+        cancelBy: '2027-09-30',
     });
 });
 
 test('subtotals that do not add up leave the premium empty', () => {
     const p = readPolicy(POLICY.replace(/^(Total Nettoprämie KVG und VVG\s+)320\.30$/m, '$1999.99'));
     assert.deepEqual([p.premiumMinor, p.premiumPeriod], [null, null]);
+});
+
+test('parts of the premium that do not add up are not noted', () => {
+    const notes = readPolicy(POLICY.replace(/^(Total Nettoprämie VVG\s+)20\.20$/m, '$199.90')).coverage ?? '';
+    assert.doesNotMatch(notes, /Basic \(KVG\) CHF/);
+    assert.match(notes, /^Valid from 2027-01-01/);
+});
+
+test('fills in the cancellation date of a health insurance', () => {
+    const dates = (text: string) => {
+        const { cancelBy, coverage } = readPolicy(text);
+        return [cancelBy, coverage?.match(/arrive by/g)?.length ?? 0];
+    };
+    const basic = 'Muster Krankenkasse\nVersicherungspolice\nObligatorische Krankenpflegeversicherung (KVG)\nGültig ab: 01.01.2027';
+    assert.deepEqual(dates(basic), ['2027-11-30', 1]);
+    // 30 November 2030 is a Saturday, 30 September 2029 a Sunday.
+    assert.deepEqual(dates(basic.replace('2027', '2030')), ['2030-11-29', 1]);
+    assert.deepEqual(dates(POLICY.replace('31.12.2027', '31.12.2029')), ['2029-09-28', 2]);
+    // What the policy itself says comes first.
+    assert.deepEqual(dates(`${POLICY}\nKündigungsfrist: 6 Monate`), ['2027-06-30', 0]);
+    // Without any date nobody can tell the year.
+    assert.deepEqual(dates(basic.replace('Gültig ab: 01.01.2027', '')), [null, 0]);
+});
+
+test('a renewal replaces the notes from the old document and keeps your own', () => {
+    const stored = parsePolicyForm('x', { insurer: 'Muster', coverage: 'Valid from 2026-01-01\nAsk about glasses\nBasic (KVG) CHF 280.00, supplementary (VVG) CHF 20.20\nBasic (KVG): cancellation must arrive by 2026-11-30' });
+    const read = parsePolicyForm('', { insurer: 'Muster', coverage: 'Valid from 2027-01-01\nRenews by itself unless cancelled' });
+    assert.equal(renewPolicy(stored, read).coverage, 'Ask about glasses\nValid from 2027-01-01\nRenews by itself unless cancelled');
+    assert.equal(renewPolicy(stored, { ...read, coverage: null }).coverage, stored.coverage);
 });
 
 test('a policy that mentions a dentist is filed as insurance', () => {

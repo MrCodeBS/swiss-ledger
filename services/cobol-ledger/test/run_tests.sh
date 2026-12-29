@@ -175,6 +175,13 @@ check_notice 2027-02-28 1 2027-01-31
 check_notice 2027-03-30 1 2027-02-28
 check_notice 2027-06-30 12 2026-06-30
 
+# A weekend moves to the Friday before: Saturday, Sunday and a Tuesday that stays.
+for row in 2030-12-31:1:2030-11-29 2029-12-31:3:2029-09-28 2027-12-31:1:2027-11-30; do
+    IFS=: read -r end months expected <<< "$row"
+    got="$(printf 'WORKDAY|%s|%s\n' "$end" "$months" | "$BIN_DIR/insurance_calc")"
+    [ "$got" = "CANCEL_BY|$expected" ] || { echo "Workday $end minus $months months: expected $expected, got: $got" >&2; exit 1; }
+done
+
 # Wrong input is refused instead of giving a plausible but wrong answer.
 for bad in 'NOTICE|2027-02-30|3' 'NOTICE|2027-06-30|0' 'NOTICE|2027-06-30|13' 'NOTICE|2027-06-30|-3' 'NOTICE|30.06.2027|3' \
     'PREMIUM|GBP|YEAR|10.00' 'PREMIUM|CHF|WEEK|10.00' 'PREMIUM|CHF|MONTH|9999999999999.99' 'PREMIUM|CHF|YEAR|abc' 'OTHER|1'; do
