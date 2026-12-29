@@ -137,6 +137,40 @@ test('uploaded invoices are checked, compared with the register, and held when s
     }
 });
 
+test('the overview only lists checks of invoices and says which are complete', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'invoice-list-'));
+    const register: CompanyRegister = { findNames: async (uid) => (uid.endsWith('195') ? ['Muster Söhne AG'] : null) };
+    const server = createSinghGlobalServer({ sqlitePath: join(dir, 'x.sqlite'), vaultDir: join(dir, 'vault'), seedFixtures: false, companyRegister: register });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api`;
+    const upload = async (text: string) => {
+        const res = await fetch(`${base}/upload/document`, { method: 'POST', body: JSON.stringify({ filename: 'x.txt', docType: 'INVOICE', contentBase64: Buffer.from(text).toString('base64') }) });
+        return ((await res.json()) as { document: { asn: number } }).document.asn;
+    };
+    const listed = async () => {
+        const { triage } = (await (await fetch(`${base}/overview`)).json()) as { triage: Array<{ invoiceId: string; complete: boolean; sender: string }> };
+        return triage.map((t) => [Number(t.invoiceId.slice(4)), t.complete, t.sender]).sort();
+    };
+    const change = (asn: number, docType: string) => fetch(`${base}/documents/${asn}`, { method: 'PATCH', body: JSON.stringify({ docType }) });
+    try {
+        const full = await upload(invoiceText());
+        const short = await upload(`Muster Söhne AG\nRechnung\nRechnungsnummer: K-1\nRechnungsbetrag CHF 50.00\nIBAN ${IBAN}`);
+        const unknown = await upload(invoiceText({ number: 'K-2', uid: 'CHE-200.000.018' }));
+        assert.deepEqual(await listed(), [[full, true, 'Muster Söhne AG'], [short, false, 'Muster Söhne AG'], [unknown, false, 'Muster Söhne AG']]);
+
+        // Somebody corrects the category, or throws the document away.
+        await change(short, 'BANK_STMT');
+        await fetch(`${base}/documents/${unknown}`, { method: 'DELETE' });
+        assert.deepEqual((await listed()).map(([asn]) => asn), [full]);
+        await change(short, 'INVOICE');
+        assert.deepEqual((await listed()).map(([asn]) => asn), [full, short]);
+    } finally {
+        server.closeAllConnections();
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+        rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+});
+
 test('databases from before the register check are upgraded and keep their decisions', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'invoice-upgrade-'));
     const path = join(dir, 'old.sqlite');
