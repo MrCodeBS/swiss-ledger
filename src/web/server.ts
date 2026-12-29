@@ -541,6 +541,11 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
     // The text of a document never changes, so each one is read once.
     const readInsuranceDocs = new Map<number, { role: 'POLICY' | 'BILL' | 'OTHER'; titled: boolean; policies: number; read: PolicySuggestion }>();
 
+    async function documentsWithText() {
+        const { documents } = await repo.searchDocuments('');
+        return Promise.all(documents.map(async (d) => ({ ...d, text: (await repo.getDocumentText(d.asn)) ?? '' })));
+    }
+
     async function readInsuranceDoc(asn: number) {
         const known = readInsuranceDocs.get(asn);
         if (known) return known;
@@ -1058,12 +1063,11 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
             }
 
             if (method === 'GET' && pathname === '/api/running-costs') {
-                const { documents } = await repo.searchDocuments('');
                 const { items, totals } = runningCosts({
                     transactions: await repo.listTransactions(),
                     ownIbans: (await repo.listAccounts()).map((a) => a.iban),
                     policies: await repo.listPolicies(),
-                    documents: await Promise.all(documents.map(async (d) => ({ ...d, text: (await repo.getDocumentText(d.asn)) ?? '' }))),
+                    documents: await documentsWithText(),
                     today: localDate(),
                 });
                 sendJson(res, 200, {
@@ -1074,7 +1078,7 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
             }
 
             if (method === 'GET' && pathname === '/api/spending') {
-                const months = spendingByMonth(await repo.listTransactions(), (await repo.listAccounts()).map((a) => a.iban));
+                const months = spendingByMonth(await repo.listTransactions(), (await repo.listAccounts()).map((a) => a.iban), await documentsWithText());
                 sendJson(res, 200, {
                     months: months.map((m) => ({
                         currency: m.currency,
@@ -1082,6 +1086,7 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
                         inSwiss: formatSwissMinor(m.inMinor),
                         outSwiss: formatSwissMinor(m.outMinor),
                         transfers: m.transfers,
+                        cardBills: m.cardBills,
                         categories: m.categories.map((c) => ({
                             category: c.category,
                             entries: c.entries,
@@ -1089,7 +1094,7 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
                             amountSwiss: formatSwissMinor(c.outMinor),
                             average: c.averageMinor === null ? null : formatMinor(c.averageMinor),
                             averageSwiss: c.averageMinor === null ? null : formatSwissMinor(c.averageMinor),
-                            payments: c.payments.map((p) => ({ date: p.date, name: p.name, amountSwiss: formatSwissMinor(p.amountMinor) })),
+                            payments: c.payments.map((p) => ({ date: p.date, name: p.name, card: p.card, amountSwiss: formatSwissMinor(p.amountMinor) })),
                         })),
                     })),
                 });

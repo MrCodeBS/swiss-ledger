@@ -4,7 +4,7 @@ import type { Currency, NormalizedTransaction } from '../domain/types.ts';
 import type { InsurancePolicy } from '../insurance/policy.ts';
 import { type SpendingCategory, spendingCategory } from '../spending/categories.ts';
 import { ownTransfers } from '../spending/months.ts';
-import { cardCharges } from './card-statement.ts';
+import { chargesOnce } from './card-statement.ts';
 import { costInText } from './document-costs.ts';
 import { type CostTotal, type Interval, yearlyAmount } from './regular.ts';
 
@@ -86,18 +86,6 @@ function findRegular(payments: readonly Payment[], asOf: string, source: 'BANK' 
     return found;
 }
 
-/** What the card statements list. The same statement can be there as a PDF and as a scan. */
-function cardPayments(documents: readonly CostDocument[]): Payment[] {
-    const payments = new Map<string, Payment>();
-    for (const { asn, text } of documents) {
-        for (const charge of cardCharges(text)) {
-            const key = `${charge.date}|${charge.name}|${charge.currency}|${charge.amountMinor}`;
-            if (!payments.has(key)) payments.set(key, { ...charge, category: spendingCategory(charge.name, null), asn });
-        }
-    }
-    return Array.from(payments.values());
-}
-
 export interface RunningCostSources {
     transactions: readonly NormalizedTransaction[];
     ownIbans: readonly string[];
@@ -122,7 +110,7 @@ export function runningCosts({ transactions, ownIbans, policies, documents, toda
     const lastBooking = booked.reduce((latest, tx) => (tx.bookingDate > latest ? tx.bookingDate : latest), '');
     const items = lastBooking ? findRegular(paid, lastBooking, 'BANK') : [];
 
-    const charges = cardPayments(documents);
+    const charges = chargesOnce(documents).map((c) => ({ ...c, category: spendingCategory(c.name, null) }));
     const lastCharge = charges.reduce((latest, c) => (c.date > latest ? c.date : latest), '');
     if (lastCharge) items.push(...findRegular(charges.filter((c) => !NOT_A_RUNNING_COST.has(c.category)), lastCharge, 'CARD'));
 

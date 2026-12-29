@@ -220,9 +220,9 @@
                     </div>
                     <select class="sort-select hidden" id="spending-month" aria-label="Month"></select>
                 </div>
-                <p class="hidden" id="spending-empty">Nothing here yet. Upload a bank statement (CAMT.053) to see what you spend.</p>
+                <p class="hidden" id="spending-empty">Nothing here yet. Upload a bank statement (CAMT.053) or a credit card bill to see what you spend.</p>
                 <div id="spending-list"></div>
-                <p class="kinds-note hidden" id="spending-note">Only accounts and months with an uploaded statement are counted. Payments are sorted by the name of who was paid. Open a line to see them.</p>
+                <p class="kinds-note hidden" id="spending-note">Only accounts, cards and months with an uploaded statement are counted. A card bill is counted by its charges, not by its payment. Payments are sorted by the name of who was paid. Open a line to see them.</p>
             </section>
 
             <section class="panel" data-panel="insurance">
@@ -1633,11 +1633,13 @@
             summary.appendChild(el('span', 'spend-amount', `${currency} ${row.amountSwiss}`));
             const bar = summary.appendChild(el('span', 'spend-bar'));
             bar.style.width = `${largest > 0 ? (Number(row.amount) / largest) * 100 : 0}%`;
-            summary.appendChild(el('small', 'spend-average', row.averageSwiss === null ? 'First month' : Number(row.average) === 0 ? 'Nothing in the months before' : `Months before: ${currency} ${row.averageSwiss} on average`));
+            summary.appendChild(el('small', 'spend-average', row.averageSwiss === null ? 'No full month to compare with yet' : Number(row.average) === 0 ? 'Nothing in the months before' : `Months before: ${currency} ${row.averageSwiss} on average`));
             const list = line.appendChild(el('ul', 'spend-payments'));
             for (const payment of row.payments) {
                 const li = list.appendChild(document.createElement('li'));
-                li.append(el('span', 'mono', payment.date), el('span', '', payment.name || '—'), el('span', 'num', payment.amountSwiss));
+                const name = el('span', '', payment.name || '—');
+                if (payment.card) name.append(' ', el('small', 'cost-source', 'card'));
+                li.append(el('span', 'mono', payment.date), name, el('span', 'num', payment.amountSwiss));
             }
             if (row.payments.length === 0) list.appendChild(el('li', '', 'No payments this month'));
             return line;
@@ -1652,6 +1654,7 @@
                     `${month.currency} ${month.outSwiss} out`,
                     `${month.currency} ${month.inSwiss} in`,
                     month.transfers > 0 && `${month.transfers} transfer${month.transfers === 1 ? '' : 's'} between your accounts left out`,
+                    month.cardBills > 0 && `${month.cardBills} card bill${month.cardBills === 1 ? '' : 's'} counted by charges`,
                 ].filter(Boolean).join(' · ')
                 : '';
             const largest = month ? Math.max(0, ...month.categories.map((c) => Number(c.amount))) : 0;
