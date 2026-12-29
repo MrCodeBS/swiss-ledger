@@ -2,7 +2,7 @@ import { amountOnLine, findDate } from '../dms/classifier.ts';
 import { lastDayOfNoticeWithCobol } from '../cobol/insurance.ts';
 import type { Currency } from '../domain/types.ts';
 import { PREMIUM_HEAD, readCoverage } from './coverage-reader.ts';
-import { healthDeadlines, INSURED, readNotes } from './notes.ts';
+import { healthDeadlines, readNotes } from './notes.ts';
 import type { InsurancePolicy, PolicyKind, PremiumPeriod } from './policy.ts';
 
 /** Values found in a policy document. Anything unclear stays null for the user to fill in. */
@@ -170,6 +170,7 @@ export function hasPolicyTitle(text: string): boolean {
 
 const NUMBER_LINE = /^policen?[-\s]*(?:nr|nummer)/i;
 /** "Anna Muster, 8000 Zürich". The insured person is the first one after the number. */
+const PERSON_LABEL = /^(?:versicherte person|insured person)\s*:\s*(?:(?:Herrn?|Frau|Mrs?\.?)\s+)?(\p{Lu}[\p{L}.'’ -]{2,60}?)(?=\s{2,}|,|$)/iu;
 const PERSON_LINE = /^(\p{Lu}[\p{L}.'’ -]{2,60}), \d{4} \p{Lu}/u;
 
 /** The lines of each policy in a document. A page with a known number belongs to the same policy. */
@@ -201,8 +202,7 @@ export function readPolicies(text: string): PolicySuggestion[] {
     return parts.map((lines) => {
         const policy = readPolicy(lines.join('\n'));
         const person = lines.map((l) => PERSON_LINE.exec(l)?.[1]).find(Boolean);
-        const coverage = [person && `${INSURED}${person}`, policy.coverage].filter(Boolean).join('\n').slice(0, MAX_COVERAGE_CHARS);
-        return { ...policy, coverage: coverage || null };
+        return { ...policy, person: person ?? policy.person };
     });
 }
 
@@ -245,6 +245,7 @@ export function readPolicy(text: string): PolicySuggestion {
 
     return {
         kind,
+        person: lines.map((l) => PERSON_LABEL.exec(l)?.[1]).find(Boolean) ?? null,
         policyNumber: readPolicyNumber(clean),
         coverage: coverage || null,
         items,

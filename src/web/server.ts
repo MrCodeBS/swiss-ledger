@@ -34,7 +34,8 @@ import { localDate } from '../domain/local-date.ts';
 import { bankFromIban } from '../domain/swiss-banks.ts';
 import { normalizeIban } from '../domain/swiss-validators.ts';
 import type { BankId, Currency } from '../domain/types.ts';
-import { findOverlaps, insuranceOverview, insuredPerson } from '../insurance/overview.ts';
+import { healthItem, healthParts } from '../insurance/health-parts.ts';
+import { completeEachOther, findOverlaps, groupByPerson, insuranceOverview, insuredPerson } from '../insurance/overview.ts';
 import { type InsurancePolicy, itemsToText, parsePolicyForm, type PolicyForm } from '../insurance/policy.ts';
 import { documentRole, hasPolicyTitle, type PolicySuggestion, readPolicies } from '../insurance/policy-reader.ts';
 import { type PolicyKey, renewPolicy } from '../insurance/renewals.ts';
@@ -655,10 +656,10 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
         return found.map(({ role, policy, count, date }, i) => {
             const match = matches[i];
             const alike = match.policy === null ? null : policies[match.policy - 1];
-            // Two policies from one document are for two people, not a change of insurer.
-            const sibling = match.result === 'SWITCH' && alike?.docAsn === policy.docAsn;
-            const stored = sibling ? null : alike;
-            const matched = sibling ? 'NEW' : match.result;
+            // Another person, or supplementary next to basic insurance, is no change of insurer.
+            const isExtra = match.result === 'SWITCH' && alike !== null && (alike.docAsn === policy.docAsn || completeEachOther(alike, policy));
+            const stored = isExtra ? null : alike;
+            const matched = isExtra ? 'NEW' : match.result;
             // An older document cannot replace the policy that was saved from a newer one.
             const result = matched === 'SWITCH' && date < (dates.get(stored?.docAsn ?? 0) ?? '') ? 'EARLIER' : matched;
             return {
@@ -1220,15 +1221,22 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
                 const { documents } = await repo.searchDocuments('');
                 const archived = new Set(documents.map((d) => d.asn));
                 const links = await repo.listPolicyDocuments();
+                const yearly = (list: readonly InsurancePolicy[]) =>
+                    yearlyPremiumsWithCobol(list).totals.map((t) => ({ currency: t.currency, amountSwiss: formatSwissMinor(t.amountMinor) }));
                 sendJson(res, 200, {
                     policies: policies.map((p) => ({
                         ...serializePolicy(p),
-                        person: insuredPerson(p),
                         otherDocs: links.filter((l) => l.policyId === p.id && l.asn !== p.docAsn && archived.has(l.asn)).map((l) => l.asn),
                     })),
                     suggestions: await suggestPolicies(policies, documents, links),
                     overview: insuranceOverview(policies, localDate()),
-                    yearly: yearlyPremiumsWithCobol(policies).totals.map((t) => ({ currency: t.currency, amountSwiss: formatSwissMinor(t.amountMinor) })),
+                    yearly: yearly(policies),
+                    people: groupByPerson(policies).map((g) => ({
+                        person: g.person,
+                        policies: g.policies.map((p) => p.id),
+                        yearly: yearly(g.policies),
+                        overview: insuranceOverview(g.policies, localDate()),
+                    })),
                 });
                 return;
             }
@@ -1415,7 +1423,10 @@ function serializePolicy(p: InsurancePolicy) {
     const { toCheck } = checkItemsWithCobol(items);
     return {
         ...rest,
+        person: insuredPerson(p),
+        health: p.kind === 'HEALTH' ? healthParts(p) : null,
         items: items.map((item, i) => ({
+            ...(p.kind === 'HEALTH' && healthItem(item, p.coverage)),
             name: item.name,
             covered: item.covered,
             limit: item.limitMinor === null ? null : formatMinor(item.limitMinor),

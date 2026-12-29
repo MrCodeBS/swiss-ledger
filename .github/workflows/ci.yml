@@ -75,6 +75,7 @@ jobs:
           psql -h 127.0.0.1 -U singhglobal -d singhglobal -v ON_ERROR_STOP=1 -f db/migrations/009_policy_coverage.sql
           psql -h 127.0.0.1 -U singhglobal -d singhglobal -v ON_ERROR_STOP=1 -f db/migrations/010_revolut.sql
           psql -h 127.0.0.1 -U singhglobal -d singhglobal -v ON_ERROR_STOP=1 -f db/migrations/011_payment_status.sql
+          psql -h 127.0.0.1 -U singhglobal -d singhglobal -v ON_ERROR_STOP=1 -f db/migrations/012_insured_person.sql
 
       - name: Install pg driver and run repository tests
         env:

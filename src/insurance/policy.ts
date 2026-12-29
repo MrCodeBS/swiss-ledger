@@ -18,12 +18,17 @@ export interface CoverageItem {
     deductibleMinor: bigint | null;
 }
 
+/** Began the note that said who a policy is for, before there was a field for it. */
+export const INSURED_NOTE = 'Insured: ';
+
 export interface InsurancePolicy {
     id: string;
     /** The archived policy document, if there is one. */
     docAsn: number | null;
     kind: PolicyKind;
     insurer: string;
+    /** Who is insured. */
+    person: string | null;
     policyNumber: string | null;
     coverage: string | null;
     currency: Currency;
@@ -97,6 +102,8 @@ export function parsePolicyForm(id: string, form: PolicyForm): InsurancePolicy {
     const premiumPeriod = readChoice(form, 'premiumPeriod', Object.keys(PAYMENTS_PER_YEAR) as PremiumPeriod[]);
     if (premiumMinor !== null && premiumPeriod === null) throw new Error('Choose how often the premium is paid');
 
+    const person = readText(form, 'person', 80);
+    const notes = readText(form, 'coverage', 500);
     const endDate = readDate(form, 'endDate');
     const cancelBy = readDate(form, 'cancelBy');
     if (endDate && cancelBy && cancelBy > endDate) throw new Error('The cancel-by date is after the end of the policy');
@@ -106,8 +113,9 @@ export function parsePolicyForm(id: string, form: PolicyForm): InsurancePolicy {
         docAsn: docAsn as number | null,
         kind: readChoice(form, 'kind', POLICY_KINDS) ?? 'OTHER',
         insurer,
+        person,
         policyNumber: readText(form, 'policyNumber', 40),
-        coverage: readText(form, 'coverage', 500),
+        coverage: (person ? notes?.split('\n').filter((l) => !l.startsWith(INSURED_NOTE)).join('\n') : notes) || null,
         currency: readChoice<Currency>(form, 'currency', ['CHF', 'EUR', 'USD']) ?? 'CHF',
         deductibleMinor: readAmount(form, 'deductible'),
         premiumMinor,

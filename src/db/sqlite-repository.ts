@@ -133,7 +133,8 @@ CREATE TABLE IF NOT EXISTS insurance_policies (
     premium_period TEXT,
     end_date TEXT,
     cancel_by TEXT,
-    items TEXT NOT NULL DEFAULT '[]'
+    items TEXT NOT NULL DEFAULT '[]',
+    person TEXT
 );
 
 CREATE TABLE IF NOT EXISTS policy_documents (
@@ -176,6 +177,7 @@ interface PolicyRow {
     end_date: string | null;
     cancel_by: string | null;
     items: string;
+    person: string | null;
 }
 
 function buildCanonicalPath(doc: DmsDocument, asn: number): string {
@@ -226,6 +228,9 @@ export class SqliteVaultRepository implements VaultRepository {
         const policyCols = this.db.prepare('PRAGMA table_info(insurance_policies)').all() as Array<{ name: string }>;
         if (!policyCols.some((c) => c.name === 'items')) {
             this.db.exec(`ALTER TABLE insurance_policies ADD COLUMN items TEXT NOT NULL DEFAULT '[]';`);
+        }
+        if (!policyCols.some((c) => c.name === 'person')) {
+            this.db.exec('ALTER TABLE insurance_policies ADD COLUMN person TEXT;');
         }
     }
 
@@ -743,6 +748,7 @@ export class SqliteVaultRepository implements VaultRepository {
             docAsn: r.doc_asn,
             kind: r.kind as PolicyKind,
             insurer: r.insurer,
+            person: r.person,
             policyNumber: r.policy_number,
             coverage: r.coverage,
             currency: r.currency as Currency,
@@ -760,13 +766,13 @@ export class SqliteVaultRepository implements VaultRepository {
             .prepare(
                 `INSERT OR REPLACE INTO insurance_policies (
                     id, doc_asn, kind, insurer, policy_number, coverage, currency,
-                    deductible_minor, premium_minor, premium_period, end_date, cancel_by, items
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                    deductible_minor, premium_minor, premium_period, end_date, cancel_by, items, person
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             )
             .run(
                 p.id, p.docAsn, p.kind, p.insurer, p.policyNumber, p.coverage, p.currency,
                 p.deductibleMinor?.toString() ?? null, p.premiumMinor?.toString() ?? null, p.premiumPeriod, p.endDate, p.cancelBy,
-                itemsToText(p.items),
+                itemsToText(p.items), p.person,
             );
     }
 

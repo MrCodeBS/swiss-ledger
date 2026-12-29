@@ -21,6 +21,7 @@ Jahresprämie CHF 312.40
 test('reads a policy document', () => {
     assert.deepEqual(readPolicy(HOUSEHOLD), {
         kind: 'HOUSEHOLD',
+        person: null,
         policyNumber: '12.345.678',
         coverage: null,
         items: [{ name: 'Hausrat', covered: true, limitMinor: 6000000n, deductibleMinor: null }],
