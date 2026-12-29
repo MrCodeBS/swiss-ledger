@@ -969,13 +969,12 @@ dialog::backdrop {
     gap: 8px;
 }
 
-.person-filter:not(.hidden) {
-    display: flex;
-    align-items: center;
-    gap: 10px;
+.person-strip {
     margin: 16px 0;
-    font-size: 0.8rem;
-    color: var(--ink-2);
+}
+
+.person-strip.hidden {
+    display: none;
 }
 
 .kinds-title {
@@ -1086,9 +1085,16 @@ dialog::backdrop {
     align-items: start;
 }
 
-.bill-row .spend-amount,
-.bill-row .sort-select {
+.bill-row .spend-amount {
     justify-self: end;
+}
+
+.bill-buttons {
+    display: flex;
+    grid-column: 1 / -1;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 4px;
 }
 
 .bill-group {
