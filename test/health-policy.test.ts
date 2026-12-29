@@ -131,3 +131,40 @@ test('a policy is suggested even when it was filed under another category', asyn
         rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
 });
+
+/** A cover letter, then a page for each person of the family. */
+const page = (person: string, number: string) => `Ihr Service Center
+Police Grundversicherung (KVG)
+Policen-Nr. ${number}
+Gültig ab 01.01.2026
+${person}, 8000 Zürich
+Hausarztmodell
+Medizinische Behandlung beim Arzt
+- Jahresfranchise CHF 300.00`;
+const FAMILY = ['Muster Krankenkasse', ...Array.from({ length: 12 }, (_, i) => `Adresszeile ${i}`), 'Ihre Police - herzlich willkommen', 'Guten Tag',
+    page('Anna Muster', '11.11111-1.001'), page('Beat Muster', '11.11111-1.002'), page('Beat Muster', '11.11111-1.002'), page('Cora Muster', '11.11111-1.003')].join('\n');
+
+test('finds a policy behind a cover letter and says how many there are', async () => {
+    assert.equal(classifyAndExtractDocument({ filename: 'scan.pdf', text: FAMILY, rawBytes: Buffer.from(FAMILY) }).docType, 'INSURANCE');
+    const dir = mkdtempSync(join(tmpdir(), 'health-policy-'));
+    const server = createSinghGlobalServer({ sqlitePath: join(dir, 'x.sqlite'), vaultDir: join(dir, 'vault'), seedFixtures: false });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api`;
+    const post = async (path: string, body: unknown) => (await fetch(`${base}${path}`, { method: 'POST', body: JSON.stringify(body) })).json();
+    const upload = async (filename: string, date: string, text: string) =>
+        ((await post('/upload/document', { filename, docType: 'HEALTH', date, contentBase64: Buffer.from(text).toString('base64') })) as { document: { asn: number } }).document.asn;
+    const suggestions = async () => ((await (await fetch(`${base}/insurance`)).json()) as { suggestions: Array<{ asn: number; result: string; policies: number }> }).suggestions;
+    try {
+        const family = await upload('scan.txt', '2026-01-01', FAMILY);
+        assert.deepEqual((await suggestions()).map((s) => [s.asn, s.result, s.policies]), [[family, 'NEW', 3]]);
+
+        // The new insurer was saved first. The old policy does not replace it.
+        const newer = await upload('neu.txt', '2027-01-01', POLICY.replaceAll('Muster Krankenkasse', 'Andere Krankenkasse'));
+        await post('/insurance', { insurer: 'Andere Krankenkasse', kind: 'HEALTH', policyNumber: '11-222-333-444', docAsn: newer });
+        assert.deepEqual((await suggestions()).map((s) => [s.asn, s.result]), [[family, 'EARLIER']]);
+    } finally {
+        server.closeAllConnections();
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+        rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+});
