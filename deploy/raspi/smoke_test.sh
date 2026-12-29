@@ -72,7 +72,8 @@ ls -l "$WORK/scan.pdf"
 curl -fsS -b "$WORK/cookies" -H 'Content-Type: application/octet-stream' -H 'X-Document: %7B%22filename%22%3A%22scan.pdf%22%7D' \
     --data-binary "@$WORK/scan.pdf" -w '\nread in %{time_total} seconds\n' "$BASE/api/upload/document"
 curl -fsS -b "$WORK/cookies" "$BASE/api/documents/4/text" > "$WORK/scan.json"
-FOUND="$(grep -o 'Rechnungsnummer' "$WORK/scan.json" | wc -l)"
+# The first page of the sample is a work report. grep fails when nothing is found.
+FOUND="$({ grep -o 'Arbeitsrapport' "$WORK/scan.json" || true; } | wc -l)"
 [ "$FOUND" = 4 ] || { echo "FAIL: text was recognised on $FOUND of 4 pages" >&2; docker compose logs --tail 20 app >&2; exit 1; }
 
 echo "Replacing the app container..."
