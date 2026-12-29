@@ -1,6 +1,6 @@
 *> GENERATED from src/dms/classification-rules.ts by: npm run gen:cobol-rules
 *> Do not edit by hand. "_" marks a word boundary in the normalized corpus.
-01 CX-RULE-COUNT PIC 9(04) COMP VALUE 204.
+01 CX-RULE-COUNT PIC 9(04) COMP VALUE 206.
 01 CX-RULE-DATA.
    05 FILLER PIC X(40) VALUE "TAX         4STEUERERKL                 ".
    05 FILLER PIC X(40) VALUE "TAX         4STEUERAMT                  ".
@@ -168,6 +168,8 @@
    05 FILLER PIC X(40) VALUE "BANK_STMT   5_CEMBRA_                   ".
    05 FILLER PIC X(40) VALUE "BANK_STMT   5_CORNERCARD_               ".
    05 FILLER PIC X(40) VALUE "BANK_STMT   4TRANSAKTIONSDATUM          ".
+   05 FILLER PIC X(40) VALUE "BANK_STMT   4_NEW_TRANSACTIONS_         ".
+   05 FILLER PIC X(40) VALUE "BANK_STMT   4_NEUE_TRANSAKTIONEN_       ".
    05 FILLER PIC X(40) VALUE "BANK_STMT   4KARTENNUMMER               ".
    05 FILLER PIC X(40) VALUE "BANK_STMT   4KARTENKONTO                ".
    05 FILLER PIC X(40) VALUE "BANK_STMT   4KREDITLIMITE               ".
@@ -207,7 +209,7 @@
    05 FILLER PIC X(40) VALUE "INVOICE     3_VAT_                      ".
    05 FILLER PIC X(40) VALUE "INVOICE     3_QRR_                      ".
 01 CX-RULE-TABLE REDEFINES CX-RULE-DATA.
-   05 CX-RULE-ENTRY OCCURS 204 TIMES.
+   05 CX-RULE-ENTRY OCCURS 206 TIMES.
       10 CX-RULE-CATEGORY PIC X(12).
       10 CX-RULE-WEIGHT PIC 9(01).
       10 CX-RULE-KEYWORD PIC X(27).

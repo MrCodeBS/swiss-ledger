@@ -174,7 +174,7 @@ export const CATEGORY_RULES: readonly CategoryRule[] = [
             // A card bill names shops, insurers and phone companies. None of them may decide where it goes.
             { weight: 9, keywords: ['KARTENABRECHNUNG', 'KARTENRECHNUNG', 'CREDIT_CARD_STATEMENT'] },
             { weight: 5, keywords: ['_SWISSCARD_', '_VISECA_', '_CEMBRA_', '_CORNERCARD_'] },
-            { weight: 4, keywords: ['TRANSAKTIONSDATUM', 'KARTENNUMMER', 'KARTENKONTO', 'KREDITLIMITE', 'KARTENLIMITE'] },
+            { weight: 4, keywords: ['TRANSAKTIONSDATUM', '_NEW_TRANSACTIONS_', '_NEUE_TRANSAKTIONEN_', 'KARTENNUMMER', 'KARTENKONTO', 'KREDITLIMITE', 'KARTENLIMITE'] },
         ],
     },
     {
