@@ -1073,6 +1073,11 @@ dialog::backdrop {
     overflow-wrap: anywhere;
 }
 
+.bill-row {
+    align-items: start;
+}
+
+.bill-row .spend-amount,
 .bill-row .sort-select {
     justify-self: end;
 }
