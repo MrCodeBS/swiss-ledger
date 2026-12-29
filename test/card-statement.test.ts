@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { classifyAndExtractDocument } from '../src/dms/classifier.ts';
 import { cardCharges } from '../src/running-costs/card-statement.ts';
 import { type CostDocument, runningCosts } from '../src/running-costs/overview.ts';
 
@@ -52,4 +53,14 @@ test('subscriptions paid by card are running costs, the card bill is not', () =>
         ['SPOTIFY P3X Stockholm SE', 'CARD', true, 1125n, true, 3],
     ]);
     assert.deepEqual(totals, [{ currency: 'CHF', monthlyMinor: 3215n, yearlyMinor: 38580n }]);
+});
+
+test('a card bill is filed as a bank statement', () => {
+    const typeOf = (text: string) => classifyAndExtractDocument({ filename: 'scan.pdf', text, rawBytes: Buffer.from(text) }).docType;
+    assert.equal(typeOf('Swisscard AECS GmbH\nRechnung Ihrer Kreditkarte\nZahlbar bis 15.01.2027'), 'BANK_STMT');
+    // What was bought must not decide where the bill goes.
+    assert.equal(typeOf('Swisscard AECS GmbH\nRechnung\nKartennummer XXXX 1234\nTransaktionsdatum Betrag\n05.12.2026 Swisscom Energie 59.00\n06.12.2026 Apotheke Medizin 20.00'), 'BANK_STMT');
+    assert.equal(typeOf('Kreditkartenabrechnung\n05.12.2026 Beispiel Versicherung 59.00'), 'BANK_STMT');
+    assert.equal(typeOf('Quittung\nBezahlt mit Kreditkarte\nTotal CHF 12.00'), 'RECEIPT');
+    assert.equal(typeOf('Lebenslauf\nHackathon bei Viseca gewonnen'), 'EMPLOYMENT');
 });
