@@ -38,7 +38,9 @@ function fakeTools(pages: string[]): { run: RunTool; recognised: string[] } {
     const run: RunTool = async (command, args) => {
         if (command === 'pdftotext') return pages.map((p) => `${p}\f`).join('');
         if (command === 'pdftoppm') {
-            writeFileSync(`${args.at(-1)}.png`, `page ${args[1]}`);
+            // Saving as PNG takes 16 seconds a page on a Raspberry Pi, this takes one.
+            assert.ok(!args.includes('-png'));
+            writeFileSync(`${args.at(-1)}.pgm`, `page ${args[1]}`);
             return '';
         }
         const page = readFileSync(args[0], 'utf8');
@@ -57,6 +59,16 @@ test('only the scanned pages of a PDF go through text recognition, in order', as
     const long = fakeTools(Array(30).fill(''));
     await extractTextFromFile(Buffer.from('%PDF'), 'long.pdf', long.run);
     assert.equal(long.recognised.length, 10);
+});
+
+test('a page that was only half saved is left out', async () => {
+    const { run, recognised } = fakeTools(['', '', '']);
+    const text = await extractTextFromFile(Buffer.from('%PDF'), 'slow.pdf', async (command, args, timeout) => {
+        const output = await run(command, args, timeout);
+        return command === 'pdftoppm' && args[1] === '2' ? null : output;
+    });
+    assert.deepEqual(recognised, ['page 1', 'page 3']);
+    assert.equal(text, 'Text from page 1\nText from page 3');
 });
 
 test('text recognition runs once at a time', async () => {
