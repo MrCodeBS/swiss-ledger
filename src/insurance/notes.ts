@@ -6,11 +6,14 @@ const START = /(?:gültig ab|versicherungsbeginn|vertragsbeginn|valid from)\s*:?
 const DOCTOR = /^(?:Hausarzt|Hausärztin|Hausarztpraxis)\s*:\s*(\S.{2,100})$/;
 const PART_TOTAL = /^total\b.*prämie\s+(KVG|VVG)\s+(\d[\d'’]*)\.(\d{2})$/i;
 const BASIC = /\(KVG\)|nach KVG\b|^KVG\s|obligatorische krankenpflege/i;
-const SUPPLEMENTARY = /^VVG\s|versicherungen nach .*VVG|prämie VVG/i;
+const SUPPLEMENTARY = /^VVG\s|\(VVG\)\s+\d|versicherungen nach .*VVG|prämie VVG/i;
 const RENEWS = /verlängert sich[^.]{0,80}stillschweigend|stillschweigende[^.]{0,20}verlängerung|renews? automatically/i;
 
+/** Begins the note that says who a policy is for. It stays when the policy is renewed. */
+export const INSURED = 'Insured: ';
+
 /** How the notes below begin, to tell them from what somebody typed. */
-const FROM_DOCUMENT = /^(?:Valid from \d|Basic \(KVG\)|Supplementary \(VVG\)|Family doctor: |Renews by itself |.{2,100}: \d{1,3} % )/;
+const FROM_DOCUMENT = /^(?:Valid from \d|Basic \(KVG\)|Supplementary \(VVG\)|Family doctor: |Renews by itself |.{2,100}: \d{1,3} % |.{2,60}\((?:KVG|VVG)\): )/;
 
 /** What the premium of a health insurance is made of, if both parts add up to it. */
 function premiumParts(lines: readonly string[], currency: string, premiumMinor: bigint | null): string | null {

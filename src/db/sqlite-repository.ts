@@ -3,7 +3,7 @@ import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { type AuditEntry, nextAuditEntry } from '../audit/audit-log.ts';
 import { invoiceIdFor } from '../dms/invoice-extractor.ts';
-import type { DmsDocStatus, DmsDocType, DmsDocument, DmsTransactionLink } from '../dms/vault.ts';
+import type { BillStatus, DmsDocStatus, DmsDocType, DmsDocument, DmsTransactionLink } from '../dms/vault.ts';
 import type { ExtractedInvoice, InvoiceDecision, RegisterStatus, TriageReason, UncheckedField } from '../domain/invoice-triage.ts';
 import type { BankId, Currency, NormalizedTransaction, ParsedStatement } from '../domain/types.ts';
 import { filterDocuments, findSnippet, foldForSearch, parseGuessed, parseSearchTerms, toStoredText } from './document-search.ts';
@@ -81,7 +81,9 @@ CREATE TABLE IF NOT EXISTS documents (
     status TEXT NOT NULL DEFAULT 'A',
     excerpt TEXT,
     deleted_at TEXT,
-    guessed TEXT
+    guessed TEXT,
+    payment_status TEXT,
+    paid_on TEXT
 );
 
 CREATE TABLE IF NOT EXISTS deleted_documents (
@@ -212,6 +214,9 @@ export class SqliteVaultRepository implements VaultRepository {
         if (!cols.some((c) => c.name === 'guessed')) {
             this.db.exec('ALTER TABLE documents ADD COLUMN guessed TEXT;');
         }
+        if (!cols.some((c) => c.name === 'payment_status')) {
+            this.db.exec('ALTER TABLE documents ADD COLUMN payment_status TEXT; ALTER TABLE documents ADD COLUMN paid_on TEXT;');
+        }
         const checkCols = this.db.prepare('PRAGMA table_info(invoice_decisions)').all() as Array<{ name: string }>;
         if (!checkCols.some((c) => c.name === 'unchecked')) {
             this.db.exec(`ALTER TABLE invoice_decisions ADD COLUMN unchecked TEXT NOT NULL DEFAULT '';
@@ -304,7 +309,7 @@ export class SqliteVaultRepository implements VaultRepository {
 
         db.prepare(
             'INSERT INTO ingestion_jobs (source_type, source_name, file_sha256, entries_count) VALUES (?, ?, ?, ?)',
-        ).run(statement.bankId === 'revolut' ? 'bank_csv' : 'camt053_xml', statement.sourceFile, statement.fileSha256, statement.transactions.length);
+        ).run(statement.sourceType ?? 'camt053_xml', statement.sourceFile, statement.fileSha256, statement.transactions.length);
 
         return { duplicate: false, insertedTransactions };
     }
@@ -382,6 +387,15 @@ export class SqliteVaultRepository implements VaultRepository {
             remittanceInfo: r.remittance_info,
             sourceFile: r.source_file,
         }));
+    }
+
+    async deleteTransactions(iban: string, refs: readonly string[]): Promise<void> {
+        const db = this.conn();
+        const deleteTx = db.prepare('DELETE FROM transactions WHERE account_iban = ? AND acct_svcr_ref = ?');
+        const deleteLinks = db.prepare('DELETE FROM document_transaction_links WHERE tx_ref = ?');
+        for (const ref of refs) {
+            if (Number(deleteTx.run(iban, ref).changes) > 0) deleteLinks.run(ref);
+        }
     }
 
     async insertDocuments(docs: readonly DmsDocument[]): Promise<DocumentInsertResult> {
@@ -553,7 +567,7 @@ export class SqliteVaultRepository implements VaultRepository {
 
         db.prepare(
             `UPDATE documents SET doc_type = ?, correspondent = ?, tags_json = ?, storage_path = ?,
-                doc_date = ?, currency = ?, amount_minor = ?, guessed = ? WHERE asn = ?`,
+                doc_date = ?, currency = ?, amount_minor = ?, guessed = ?, payment_status = ?, paid_on = ? WHERE asn = ?`,
         ).run(
             nextType,
             nextSender,
@@ -563,6 +577,8 @@ export class SqliteVaultRepository implements VaultRepository {
             patch.currency ?? existing.currency,
             (patch.amountMinor ?? existing.amountMinor).toString(),
             (patch.guessed ?? existing.guessed)?.join(',') ?? null,
+            (patch.paymentStatus === undefined ? existing.paymentStatus : patch.paymentStatus) ?? null,
+            (patch.paidOn === undefined ? existing.paidOn : patch.paidOn) ?? null,
             asn,
         );
 
@@ -840,6 +856,8 @@ interface DocRow {
     excerpt?: string | null;
     deleted_at?: string | null;
     guessed?: string | null;
+    payment_status?: string | null;
+    paid_on?: string | null;
 }
 
 function rowToDmsDoc(row: DocRow): DmsDocument {
@@ -859,5 +877,7 @@ function rowToDmsDoc(row: DocRow): DmsDocument {
         sourceFile: row.original_path,
         excerpt: row.excerpt ?? null,
         guessed: parseGuessed(row.guessed),
+        paymentStatus: (row.payment_status ?? null) as BillStatus | null,
+        paidOn: row.paid_on ?? null,
     };
 }

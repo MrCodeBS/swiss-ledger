@@ -20,6 +20,7 @@ Open the address it prints, usually http://127.0.0.1:3000. The demo uses invente
 
 - **Imports bank statements** in the ISO 20022 `CAMT.053` format (versions 04 and 08) and checks that opening balance, entries and closing balance add up.
 - **Imports Revolut statements** from the Excel or CSV file of the Revolut app, in English or German. Pending and reverted payments are left out, and a gap in the balances is reported.
+- **Reads UBS account statements from the PDF**, for everyone without a CAMT.053 file. The account and its payments are only added if every printed balance adds up. A CAMT.053 file for the same days replaces them.
 - **Takes whole folders.** Drop files or folders anywhere on the page, or take a photo with your phone. Bank statements and documents can be mixed.
 - **Sorts documents.** It detects the category, sender, date, amount and tags of each one. You can correct any result. If the sender or date isn't in the document, it is marked "Please check" until you save it.
 - **Searches the full text** of every document. "Zurich" also finds Zürich, words can be in any order, and "quotes" find an exact phrase. Each result shows the matching line.
@@ -27,12 +28,13 @@ Open the address it prints, usually http://127.0.0.1:3000. The demo uses invente
 - **Reads Swiss QR-bills** from photos and PDFs, so the IBAN, amount and reference come from the QR code. A printed total that differs puts the invoice on hold.
 - **Imports scans by itself.** Let your scanner save to a folder, and new PDFs, JPEGs and PNGs are filed within seconds.
 - **Matches documents to payments** by QR reference, or by amount and date.
-- **Checks every uploaded invoice**: IBAN, Swiss company number (UID), QR reference, VAT total, dates and duplicates. Problems, and amounts above 5'000, put the invoice on hold until you approve it, and anything it could not read is listed instead of counted as checked.
+- **Checks every uploaded invoice**: IBAN, Swiss company number (UID), QR reference, VAT total, dates and duplicates. Problems, and amounts above 5'000, put the invoice on hold until you approve it. If something could not be read, the invoice is shown as "Partly checked" with a list of what is missing.
 - **Looks up the company in Zefix**, the Swiss commercial register. If the number belongs to a company the invoice doesn't name, the invoice goes on hold.
 - **Shows what you spend**: per month and by type, such as groceries or insurance, compared with the months before. Transfers between your own accounts are left out.
+- **Shows which bills are open**, how much is due and what is overdue. A bill is marked as paid when the payment appears in a bank or credit card statement, and you can set it to open, paid or not needed yourself.
 - **Lists subscriptions and other running costs** per month and year. It finds them in your bank and credit card statements, bills, policies and contracts.
 - **Lists all your banks**: those with uploaded statements, and those that only appear in your documents.
-- **Lists your insurance policies**: what each one covers, up to which amount, what is excluded, the deductible, the premium, the yearly total and the last day to cancel. An uploaded policy is suggested, even if it was filed under another category, and nothing counts until you check and save it.
+- **Lists your insurance policies**: what each one covers, up to which amount, what is excluded, the deductible, the premium, the yearly total and the last day to cancel. An uploaded policy is suggested, even if it was filed under another category, and nothing counts until you check and save it. If one document holds the policies of a whole family, each person gets their own.
 - **Keeps policies up to date**: renewals and bills are matched to the policy you have. The app asks when you seem to have changed the insurer, and warns when two policies cover the same.
 - **Exports a tax year** as a ZIP with transactions, totals per account and currency, balances, original files, SHA-256 checksums, and a list of payments that still have no receipt.
 - **Has a trash.** Deleted documents can be restored. Before one is deleted forever, a COBOL program checks the ten years for which Swiss businesses must keep records. Certificates and company papers are marked to keep permanently.
@@ -53,7 +55,7 @@ flowchart LR
     Vault --> Export
 ```
 
-The TypeScript app runs directly on Node.js without a framework. Fourteen small COBOL programs handle ledger totals, settlement, invoice checks, the document catalog, classification, insurance dates and premiums, matching policies with their renewals and bills, the tax-year totals, spending per month, running costs, running balances, how long to keep a document, and the check of the history. The Docker image includes them. Without a COBOL compiler, the app uses its TypeScript versions instead.
+The TypeScript app runs directly on Node.js without a framework. Fifteen small COBOL programs handle ledger totals, open and overdue bills, settlement, invoice checks, the document catalog, classification, insurance dates and premiums, matching policies with their renewals and bills, the tax-year totals, spending per month, running costs, running balances, how long to keep a document, and the check of the history. The Docker image includes them. Without a COBOL compiler, the app uses its TypeScript versions instead.
 
 ### Design decisions
 
@@ -113,15 +115,18 @@ CI also compiles and tests the COBOL programs, runs the storage tests against Po
 - Backups are not encrypted. A document that you delete forever stays in the backup folder. The history keeps its sender and date.
 - QR codes are read from PNG and JPEG photos and the first 10 pages of a PDF. If a document has several QR-bills, for example for instalments, only the first is used.
 - A stack of invoices scanned into one PDF is stored as one document. Set the scanner to save one file per document.
-- Zefix lists registered companies only. A small business can be genuine without appearing there, so a missing entry is shown as a note and does not block the invoice.
+- Zefix lists registered companies only. A small business can be genuine without appearing there, and so can a public office, so a missing entry is shown as a note and does not block the invoice.
 - A passed check means the data is consistent. It does not prove that an invoice is genuine.
 - Text recognition has not been tested on real scans yet. It reads up to 10 scanned pages of a document and stops after 90 seconds.
 - Correcting the amount or date of a document updates its payment match, but does not repeat the invoice check.
 - Classification uses keywords, so unusual letters may land in the wrong category.
 - Currencies are not converted. The dashboard shows francs as the total and other currencies next to it.
 - Revolut files have not been tested with a real export yet. They contain no account number, so there can be one Revolut account per currency. Pockets and currencies other than CHF, EUR and USD are not imported.
+- UBS statements in PDF form were checked with one real English statement. The German one follows the same rules but is untested, and scanned statements are not read. PDFs from other banks are only archived.
+- A bill counts as paid if the full amount went to a company with a matching name. Instalments, and bills paid in cash or through someone else, have to be marked by hand. Bills more than half a year overdue are listed separately, because most of them were paid before the app was used.
 - A transfer between Revolut and another bank is recognised by the amount and the name. If your name is written differently at the two banks, it counts as money in and money out.
 - Bank alert emails can be read from `.eml` files, but there is no live mailbox connection.
+- The policies of a family are told apart by lines that begin with "Policen-Nr.". The name of each person is read from the address line below it.
 - Policy details are read by keyword from German and English documents and have not been tested on real policies. When it is unclear which column an amount belongs to, it stays empty. A kind marked "Not found" can still be insured, for example accidents through an employer.
 - Spending is sorted by the name of who was paid. What the app does not know is listed as "Other". A credit card bill is counted by its charges once it is uploaded, otherwise as one payment. Refunds to your bank account count as money in.
 - Credit card statements are uploaded as documents. The reader was checked with a real Swisscard bill, other card companies may print theirs differently. Refunds are not read, and the payment of a bill is only recognised if it has the full amount.
@@ -132,7 +137,7 @@ CI also compiles and tests the COBOL programs, runs the storage tests against Po
 
 ## Next steps
 
-- List of open bills and a payment file (pain.001) for e-banking
+- Payment file (pain.001) for e-banking from the open bills
 - Second login step with a code from an authenticator app
 - Separate users
 - Live mailbox import

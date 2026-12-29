@@ -1,5 +1,5 @@
 import type { AuditEntry } from '../audit/audit-log.ts';
-import type { DmsDocType, DmsDocument, DmsTransactionLink, GuessedField } from '../dms/vault.ts';
+import type { BillStatus, DmsDocType, DmsDocument, DmsTransactionLink, GuessedField } from '../dms/vault.ts';
 import type { ExtractedInvoice, InvoiceDecision, RegisterStatus, TriageReason, UncheckedField } from '../domain/invoice-triage.ts';
 import type { BankId, Currency, NormalizedTransaction, ParsedStatement } from '../domain/types.ts';
 import type { InsurancePolicy } from '../insurance/policy.ts';
@@ -29,6 +29,8 @@ export interface DocumentMetadataPatch {
     tags?: string[];
     storagePath?: string;
     guessed?: GuessedField[];
+    paymentStatus?: BillStatus | null;
+    paidOn?: string | null;
 }
 
 export interface StoredAccount {
@@ -95,6 +97,8 @@ export interface VaultRepository {
     upsertStatement(statement: ParsedStatement, balanced: boolean): Promise<StatementUpsertResult>;
     listAccounts(): Promise<StoredAccount[]>;
     listTransactions(): Promise<NormalizedTransaction[]>;
+    /** Takes entries out of an account, together with their links to documents. */
+    deleteTransactions(iban: string, refs: readonly string[]): Promise<void>;
     insertDocuments(docs: readonly DmsDocument[]): Promise<DocumentInsertResult>;
     searchDocuments(query: string, options?: DocumentSearchOptions): Promise<DocumentSearchResult>;
     getDocumentByAsn(asn: number): Promise<DmsDocument | null>;

@@ -60,6 +60,17 @@ function addDays(isoDate: string, days: number): string {
     return date.toISOString().slice(0, 10);
 }
 
+/** The last day to pay. A term such as "30 days" counts from the date of the bill. */
+export function readDueDate(text: string, documentDate: string): string | null {
+    const { printed } = readQr(text);
+    const lines = printed.split('\n').map((l) => l.trim()).filter(Boolean);
+    const term = PAYMENT_TERM.exec(printed);
+    return (
+        findLabelledDate(lines, DUE_LABEL) ??
+        (term && addDays(findLabelledDate(lines, ISSUE_LABEL, DUE_LABEL) ?? documentDate, Number(term[1])))
+    );
+}
+
 function absDiff(a: bigint, b: bigint): bigint {
     return a > b ? a - b : b - a;
 }

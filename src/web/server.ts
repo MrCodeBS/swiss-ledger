@@ -4,24 +4,27 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { basename, dirname, extname, join, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { type AuditEntry, checkpointOf, parseCheckpoint } from '../audit/audit-log.ts';
+import { listBills } from '../bills/bills.ts';
 import { isBackupDue, isSameDisk, readLastBackup, runBackup } from '../backup/backup.ts';
 import { checkAuditLogWithCobol } from '../cobol/audit-check.ts';
+import { openBillsWithCobol } from '../cobol/bills.ts';
 import { rollupStatementWithCobol } from '../cobol/client.ts';
 import { yearlyPremiumsWithCobol } from '../cobol/insurance.ts';
 import { checkItemsWithCobol, matchDocumentsWithCobol } from '../cobol/policy.ts';
 import { checkRetentionWithCobol } from '../cobol/retention.ts';
 import { parseCamt053Xml, readStatementIban } from '../connectors/camt053-parser.ts';
 import { parseRevolut, type RevolutFile } from '../connectors/revolut-parser.ts';
+import { isFromPdf, parseUbsStatement, readUbsHeader } from '../connectors/ubs-pdf-parser.ts';
 import { type CompanyRegister, ZefixRegister } from '../connectors/zefix.ts';
 import { createVaultRepository, rematchAllStoredDocuments, seedRepositoryFromFixtures } from '../db/factory.ts';
 import type { DocumentSort, StoredInvoiceCheck, VaultRepository } from '../db/repository.ts';
 import { writeSortedArchiveCopy } from '../dms/archive-copy.ts';
 import { buildSortedArchivePath, classifyAndExtractDocument, cleanFilenameStem, isValidIsoDate } from '../dms/classifier.ts';
 import { readDocumentText } from '../dms/qr-image-reader.ts';
-import { checkInvoiceDocument } from '../dms/invoice-check.ts';
+import { checkInvoiceDocument, currentInvoiceChecks, isFullyChecked } from '../dms/invoice-check.ts';
 import { createScanFolder, UnreadableScan } from '../dms/scan-folder.ts';
 import { foldAscii } from '../dms/classification-rules.ts';
-import { DMS_DOC_TYPES, type DmsDocType, type DmsDocument, type GuessedField } from '../dms/vault.ts';
+import { BILL_STATUSES, type BillStatus, DMS_DOC_TYPES, type DmsDocType, type DmsDocument, type GuessedField } from '../dms/vault.ts';
 import { formatMinor, formatSwissMinor, parseDecimalToMinor } from '../domain/money.ts';
 import { buildTaxYearExport, listExportYears } from '../export/tax-year.ts';
 import { runningCosts } from '../running-costs/overview.ts';
@@ -31,9 +34,9 @@ import { localDate } from '../domain/local-date.ts';
 import { bankFromIban } from '../domain/swiss-banks.ts';
 import { normalizeIban } from '../domain/swiss-validators.ts';
 import type { BankId, Currency } from '../domain/types.ts';
-import { findOverlaps, insuranceOverview } from '../insurance/overview.ts';
+import { findOverlaps, insuranceOverview, insuredPerson } from '../insurance/overview.ts';
 import { type InsurancePolicy, itemsToText, parsePolicyForm, type PolicyForm } from '../insurance/policy.ts';
-import { countPolicies, documentRole, hasPolicyTitle, type PolicySuggestion, readPolicy } from '../insurance/policy-reader.ts';
+import { documentRole, hasPolicyTitle, type PolicySuggestion, readPolicies } from '../insurance/policy-reader.ts';
 import { type PolicyKey, renewPolicy } from '../insurance/renewals.ts';
 import { createAuth, isLoopbackHost } from './auth.ts';
 
@@ -215,6 +218,14 @@ function parseOptionalDocType(raw: string | undefined): DmsDocType | null {
     return null;
 }
 
+/** An empty choice leaves the status to the app. */
+function parsePaymentStatus(raw: string | null): BillStatus | null {
+    if (!raw) return null;
+    const status = BILL_STATUSES.find((s) => s === raw);
+    if (!status) throw new Error(`Unknown payment status: ${raw}`);
+    return status;
+}
+
 function normalizeSort(raw: string | null): DocumentSort {
     if (raw === 'sender' || raw === 'category' || raw === 'amount' || raw === 'newest') {
         return raw;
@@ -258,6 +269,34 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
         if (!existsSync(doc.sourceFile)) return null;
         const text = await readDocumentText(readFileSync(doc.sourceFile), basename(doc.sourceFile));
         return checkInvoiceDocument(repo, doc, text, companyRegister);
+    }
+
+    /** A bank file lists all entries of a day, so those from a PDF for the same day are doubles. */
+    async function dropDoubleEntries(iban: string): Promise<number> {
+        const entries = (await repo.listTransactions()).filter((t) => t.accountIban === iban && t.bookingStatus === 'BOOKED');
+        const fromBank = new Set(entries.filter((t) => !isFromPdf(t)).map((t) => t.bookingDate));
+        const doubles = entries.filter((t) => isFromPdf(t) && fromBank.has(t.bookingDate));
+        await repo.deleteTransactions(iban, doubles.map((t) => t.acctSvcrRef));
+        return doubles.length;
+    }
+
+    /** Adds the account and the payments from a UBS statement in PDF form. Null for other documents. */
+    async function importStatement(doc: DmsDocument, text: string) {
+        const header = readUbsHeader(text);
+        if (!header) return null;
+        const parsed = parseUbsStatement(text, doc.sourceFile, doc.sha256);
+        if (!parsed) return { bankId: 'ubs', iban: header.iban, read: false, isNew: false, insertedTransactions: 0 };
+        const { duplicate, insertedTransactions } = await repo.upsertStatement(parsed, true);
+        const added = insertedTransactions - (await dropDoubleEntries(header.iban));
+        if (!duplicate) {
+            await repo.recordAudit({
+                actorType: 'worker',
+                action: 'upload_statement',
+                entityType: 'bank_statement',
+                metadata: { asn: doc.asn, bankId: 'ubs', iban: header.iban, duplicate, inserted: added },
+            });
+        }
+        return { bankId: 'ubs', iban: header.iban, read: true, isNew: !duplicate, insertedTransactions: added };
     }
 
     async function storeNow({ rawBytes, filename, text, fields, source }: NewDocument) {
@@ -331,6 +370,7 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
             await repo.saveDocumentText(saved.asn, text);
         }
 
+        const statement = await importStatement(saved, text);
         const check =
             !duplicate
                 ? await checkInvoiceDocument(repo, saved, text, companyRegister, {
@@ -356,7 +396,7 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
                 invoiceReason: check?.reason ?? null,
             },
         });
-        return { saved, duplicate, restored, check };
+        return { saved, duplicate, restored, check, statement };
     }
 
     // One at a time, so a scan and an upload never get the same number, and
@@ -384,6 +424,7 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
                 await repo.saveDocumentText(asn, text);
                 readInsuranceDocs.delete(asn);
                 if (!hadText) updated = await sortAgain(doc, text);
+                if (await importStatement(updated, text)) await rematchAllStoredDocuments(repo);
             }
             await repo.recordAudit({ actorType: 'user', action: 'read_document_again', entityType: 'document', metadata: { asn, correspondent: updated.correspondent, found } });
             return { found, document: updated };
@@ -468,6 +509,36 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
         }
     }
 
+    /** Imports account statements that were archived before the app could read them. */
+    async function importOldStatements(): Promise<void> {
+        const typed = new Map<number, Set<string>>();
+        for (const { action, details } of await repo.listAuditEntries()) {
+            if (action !== 'update_document_metadata') continue;
+            const { asn, changes } = JSON.parse(details) as { asn: number; changes?: Record<string, unknown> };
+            typed.set(asn, new Set([...(typed.get(asn) ?? []), ...Object.keys(changes ?? {})]));
+        }
+        for (const { asn, text } of await documentsWithText()) {
+            const header = readUbsHeader(text);
+            if (!header) continue;
+            await inOrder(async () => {
+                const doc = closing ? null : await repo.getDocumentByAsn(asn);
+                const result = doc && (await importStatement(doc, text));
+                if (!doc || !result?.isNew) return;
+                const fields = typed.get(asn);
+                const date = fields?.has('date') ? doc.date : header.until;
+                const storagePath = buildSortedArchivePath(date, doc.docType, doc.correspondent, asn, doc.storagePath || doc.sourceFile);
+                moveArchiveCopy(doc.storagePath, storagePath);
+                await repo.updateDocumentMetadata(asn, {
+                    date,
+                    storagePath,
+                    ...(!fields?.has('amount') && { amountMinor: 0n, currency: header.currency }),
+                });
+                await repo.removeLinks(asn);
+                await rematchAllStoredDocuments(repo);
+            });
+        }
+    }
+
     /** Notes which details are guesses in documents that were uploaded to an older version. */
     async function markOldGuesses(): Promise<void> {
         const old = (await repo.searchDocuments('')).documents.filter((doc) => doc.guessed === null);
@@ -539,7 +610,7 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
     }
 
     // The text of a document never changes, so each one is read once.
-    const readInsuranceDocs = new Map<number, { role: 'POLICY' | 'BILL' | 'OTHER'; titled: boolean; policies: number; read: PolicySuggestion }>();
+    const readInsuranceDocs = new Map<number, { role: 'POLICY' | 'BILL' | 'OTHER'; titled: boolean; policies: PolicySuggestion[] }>();
 
     async function documentsWithText() {
         const { documents } = await repo.searchDocuments('');
@@ -551,26 +622,43 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
         if (known) return known;
         const text = await repo.getDocumentText(asn);
         if (!text) return null;
-        const result = { role: documentRole(text), titled: hasPolicyTitle(text), policies: countPolicies(text), read: readPolicy(text) };
+        const result = { role: documentRole(text), titled: hasPolicyTitle(text), policies: readPolicies(text) };
         readInsuranceDocs.set(asn, result);
         return result;
     }
 
     /** Policies and insurance bills nobody decided about yet, with the policy they seem to belong to. */
-    async function suggestPolicies(policies: readonly InsurancePolicy[], documents: readonly DmsDocument[], decided: ReadonlySet<number>) {
+    async function suggestPolicies(
+        policies: readonly InsurancePolicy[],
+        documents: readonly DmsDocument[],
+        links: ReadonlyArray<{ asn: number; policyId: string | null }>,
+    ) {
+        const linkedTo = new Map(links.map((l) => [l.asn, l.policyId]));
         const found: Array<{ role: 'POLICY' | 'BILL'; policy: InsurancePolicy; count: number; date: string }> = [];
         const dates = new Map(documents.map((d) => [d.asn, d.date]));
         for (const doc of documents) {
-            if (decided.has(doc.asn)) continue;
+            const used = linkedTo.has(doc.asn) || policies.some((p) => p.docAsn === doc.asn);
+            if (linkedTo.get(doc.asn) === null) continue;
             const result = await readInsuranceDoc(doc.asn);
             if (!result || result.role === 'OTHER') continue;
             if (doc.docType !== 'INSURANCE' && !(result.role === 'POLICY' && result.titled)) continue;
-            found.push({ role: result.role, policy: { ...result.read, id: '', docAsn: doc.asn, insurer: doc.correspondent }, count: result.policies, date: doc.date });
+            const count = result.policies.length;
+            if (used && count === 1) continue;
+            const read = result.policies.map((p) => ({ ...p, id: '', docAsn: doc.asn, insurer: doc.correspondent }));
+            for (const policy of read) {
+                const saved = findSaved(policies, policy);
+                if (saved && (saved.docAsn === doc.asn || linkedTo.get(doc.asn) === saved.id)) continue;
+                found.push({ role: result.role, policy, count, date: doc.date });
+            }
         }
         const { matches } = matchDocumentsWithCobol(policies.map(policyKey), found.map(({ role, policy }, i) => ({ ...policyKey(policy, i), role })));
         return found.map(({ role, policy, count, date }, i) => {
-            const { result: matched, policy: no } = matches[i];
-            const stored = no === null ? null : policies[no - 1];
+            const match = matches[i];
+            const alike = match.policy === null ? null : policies[match.policy - 1];
+            // Two policies from one document are for two people, not a change of insurer.
+            const sibling = match.result === 'SWITCH' && alike?.docAsn === policy.docAsn;
+            const stored = sibling ? null : alike;
+            const matched = sibling ? 'NEW' : match.result;
             // An older document cannot replace the policy that was saved from a newer one.
             const result = matched === 'SWITCH' && date < (dates.get(stored?.docAsn ?? 0) ?? '') ? 'EARLIER' : matched;
             return {
@@ -578,6 +666,7 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
                 role,
                 result,
                 policies: count,
+                person: insuredPerson(policy),
                 policyId: stored?.id ?? null,
                 policy: serializePolicy(policy),
                 /** The stored policy with the changes from this document. */
@@ -602,6 +691,7 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
                 // In the background: many scans can take minutes.
                 void readMissingTexts()
                     .then(markOldGuesses)
+                    .then(importOldStatements)
                     .catch((err) => {
                         if (!closing) console.warn('Some older documents were not read completely:', err);
                     });
@@ -732,7 +822,7 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
                 const categoryCounts = await repo.listCategoryCounts();
                 const emptyTexts = await repo.listEmptyTexts();
                 const links = await repo.listLinks();
-                const triage = await repo.listInvoiceDecisions();
+                const triage = currentInvoiceChecks(await repo.listInvoiceDecisions(), search.documents);
 
                 const bankDocs = [];
                 for (const { asn, docType, correspondent } of search.documents) {
@@ -774,7 +864,7 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
                         documents: search.documents.map((d) => ({ ...serializeDocument(d), noText: emptyTexts.has(d.asn) })),
                     },
                     matches: links,
-                    triage: triage.map(serializeCheck),
+                    triage: triage.map((c) => ({ ...serializeCheck(c), sender: c.sender })),
                 });
                 return;
             }
@@ -903,7 +993,10 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
                     currency?: string;
                     amount?: string;
                     tags?: string[] | string;
+                    paymentStatus?: string | null;
                 }>(req);
+                const oldStatus = existing.paymentStatus ?? null;
+                const nextStatus = body.paymentStatus === undefined ? oldStatus : parsePaymentStatus(body.paymentStatus);
                 const nextDate = body.date?.trim() || existing.date;
                 if (!isValidIsoDate(nextDate)) {
                     sendJson(res, 400, { error: `Invalid document date: ${nextDate}` });
@@ -941,6 +1034,7 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
                     storagePath: newStoragePath,
                     // A detail counts as confirmed once someone has saved it.
                     guessed: existing.guessed?.filter((field) => !(field === 'sender' ? body.correspondent : body.date)?.trim()),
+                    ...(nextStatus !== oldStatus && { paymentStatus: nextStatus, paidOn: nextStatus === 'PAID' ? localDate() : null }),
                 });
                 const changes: Record<string, [unknown, unknown]> = {};
                 if (nextType !== existing.docType) changes.docType = [existing.docType, nextType];
@@ -950,6 +1044,7 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
                     changes.amount = [`${existing.currency} ${formatMinor(existing.amountMinor)}`, `${nextCurrency} ${formatMinor(nextAmount)}`];
                 }
                 if (nextTags.join() !== existing.tags.join()) changes.tags = [existing.tags, nextTags];
+                if (nextStatus !== oldStatus) changes.payment = [oldStatus, nextStatus];
                 if (Object.keys(changes).length > 0) {
                     await repo.recordAudit({
                         actorType: 'user',
@@ -1005,6 +1100,7 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
                 const parsed = revolut?.statement ?? parseCamt053Xml(xml, bankId, storedPath);
                 const balanced = rollupStatementWithCobol(parsed).balanced && !revolut?.brokenOn;
                 const upsert = await repo.upsertStatement(parsed, balanced);
+                await dropDoubleEntries(parsed.accountIban);
                 await rematchAllStoredDocuments(repo);
                 await repo.recordAudit({
                     actorType: 'user',
@@ -1038,7 +1134,7 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
                     return;
                 }
                 const text = await readDocumentText(rawBytes, safeName);
-                const { saved, duplicate, restored, check } = await storeDocument({
+                const { saved, duplicate, restored, check, statement } = await storeDocument({
                     rawBytes,
                     filename: safeName,
                     text,
@@ -1051,6 +1147,7 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
                     restored,
                     document: { ...serializeDocument(saved), noText: !text.trim() },
                     invoiceCheck: check ? serializeCheck(check) : null,
+                    statement: statement && { bankId: statement.bankId, iban: statement.iban, read: statement.read, insertedTransactions: statement.insertedTransactions },
                     autoSorted: {
                         category: saved.docType,
                         correspondent: saved.correspondent,
@@ -1073,6 +1170,23 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
                 sendJson(res, 200, {
                     items: items.map(({ amountMinor, yearlyMinor, ...item }) => ({ ...item, amountSwiss: formatSwissMinor(amountMinor), yearlySwiss: formatSwissMinor(yearlyMinor) })),
                     totals: totals.map((t) => ({ currency: t.currency, monthlySwiss: formatSwissMinor(t.monthlyMinor), yearlySwiss: formatSwissMinor(t.yearlyMinor) })),
+                });
+                return;
+            }
+
+            if (method === 'GET' && pathname === '/api/bills') {
+                const today = localDate();
+                const bills = listBills({
+                    documents: await documentsWithText(),
+                    transactions: await repo.listTransactions(),
+                    links: await repo.listLinks(),
+                    today,
+                });
+                const open = bills.filter((b) => b.status === 'OPEN' && !b.old).map((b) => ({ no: b.asn, currency: b.currency, amountMinor: b.amountMinor, dueDate: b.dueDate }));
+                const { daysLeft, totals } = openBillsWithCobol(open, today);
+                sendJson(res, 200, {
+                    bills: bills.map(({ amountMinor, ...bill }) => ({ ...bill, amountSwiss: formatSwissMinor(amountMinor), daysLeft: daysLeft.get(bill.asn) ?? null })),
+                    totals: totals.map((t) => ({ currency: t.currency, bills: t.bills, amountSwiss: formatSwissMinor(t.amountMinor), overdue: t.overdue, overdueSwiss: formatSwissMinor(t.overdueMinor) })),
                 });
                 return;
             }
@@ -1106,13 +1220,13 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
                 const { documents } = await repo.searchDocuments('');
                 const archived = new Set(documents.map((d) => d.asn));
                 const links = await repo.listPolicyDocuments();
-                const decided = new Set([...links.map((l) => l.asn), ...policies.flatMap((p) => p.docAsn ?? [])]);
                 sendJson(res, 200, {
                     policies: policies.map((p) => ({
                         ...serializePolicy(p),
+                        person: insuredPerson(p),
                         otherDocs: links.filter((l) => l.policyId === p.id && l.asn !== p.docAsn && archived.has(l.asn)).map((l) => l.asn),
                     })),
-                    suggestions: await suggestPolicies(policies, documents, decided),
+                    suggestions: await suggestPolicies(policies, documents, links),
                     overview: insuranceOverview(policies, localDate()),
                     yearly: yearlyPremiumsWithCobol(policies).totals.map((t) => ({ currency: t.currency, amountSwiss: formatSwissMinor(t.amountMinor) })),
                 });
@@ -1141,9 +1255,12 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
                     return;
                 }
                 const text = await readDocumentText(readFileSync(doc.sourceFile), basename(doc.sourceFile));
-                sendJson(res, 200, {
-                    suggestion: serializePolicy({ ...readPolicy(text), id: '', docAsn: doc.asn, insurer: doc.correspondent }),
-                });
+                const read = readPolicies(text).map((p) => ({ ...p, id: '', docAsn: doc.asn, insurer: doc.correspondent }));
+                const policies = await repo.listPolicies();
+                // The policy that is being edited, or else the first one that is not saved yet.
+                const edited = policies.find((p) => p.id === url.searchParams.get('policy'));
+                const suggestion = (edited && read.find((p) => findSaved([edited], p))) ?? read.find((p) => !findSaved(policies, p)) ?? read[0];
+                sendJson(res, 200, { suggestion: serializePolicy(suggestion), policies: read.length, person: insuredPerson(suggestion) });
                 return;
             }
 
@@ -1259,6 +1376,7 @@ function serializeCheck(c: StoredInvoiceCheck) {
         unchecked: c.unchecked,
         registerStatus: c.registerStatus,
         registerName: c.registerName,
+        complete: isFullyChecked(c),
     };
 }
 
@@ -1284,6 +1402,12 @@ function policyKey(p: InsurancePolicy, index: number): PolicyKey {
         kind: p.kind,
         endDate: p.endDate ?? '',
     };
+}
+
+/** The stored policy with the same number. */
+function findSaved(policies: readonly InsurancePolicy[], policy: InsurancePolicy): InsurancePolicy | undefined {
+    const { number } = policyKey(policy, 0);
+    return number === '' ? undefined : policies.find((p) => policyKey(p, 0).number === number);
 }
 
 function serializePolicy(p: InsurancePolicy) {
@@ -1322,6 +1446,7 @@ function serializeDocument(d: DmsDocument) {
         storagePath: d.storagePath,
         excerpt: d.excerpt ?? null,
         guessed: d.guessed ?? [],
+        paymentStatus: d.paymentStatus ?? null,
     };
 }
 

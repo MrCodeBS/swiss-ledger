@@ -54,9 +54,9 @@
                 <div class="kpi-note" id="kpi-dms-volume">—</div>
             </div>
             <div class="kpi">
-                <span class="card-title">MATCHED</span>
-                <div class="kpi-value" id="kpi-matched">—</div>
-                <div class="kpi-note">Linked to bank entries</div>
+                <span class="card-title">BILLS</span>
+                <div class="kpi-value" id="kpi-bills">—</div>
+                <div class="kpi-note" id="kpi-bills-note">—</div>
             </div>
             <div class="kpi">
                 <span class="card-title">INVOICE CHECKS</span>
@@ -69,6 +69,7 @@
             <button type="button" class="tab" role="tab" aria-selected="true" tabindex="0" data-tab="all">Overview</button>
             <button type="button" class="tab" role="tab" aria-selected="false" tabindex="-1" data-tab="accounts">Accounts</button>
             <button type="button" class="tab" role="tab" aria-selected="false" tabindex="-1" data-tab="dms">Documents</button>
+            <button type="button" class="tab" role="tab" aria-selected="false" tabindex="-1" data-tab="bills">Bills</button>
             <button type="button" class="tab" role="tab" aria-selected="false" tabindex="-1" data-tab="spending">Spending</button>
             <button type="button" class="tab" role="tab" aria-selected="false" tabindex="-1" data-tab="matches">Matches</button>
             <button type="button" class="tab" role="tab" aria-selected="false" tabindex="-1" data-tab="triage">Checks</button>
@@ -199,6 +200,19 @@
                     </div>
                 </section>
             </div>
+
+            <section class="panel" data-panel="bills">
+                <div class="panel-head">
+                    <div>
+                        <span class="card-title">BILLS</span>
+                        <div class="mono" id="bills-summary" style="font-size: 0.78rem; color: var(--ink-2); margin-top: 4px;"></div>
+                    </div>
+                </div>
+                <p class="hidden" id="bills-empty">No bills yet. Upload one and it is listed here.</p>
+                <div id="bills-list"></div>
+                <p class="kinds-note hidden" id="bills-note">A bill is set to paid by itself when a bank or credit card statement shows the same amount to the same company, or its QR reference. Until then you can set it yourself. A document that is missing here can be marked as a bill under Documents with Edit.</p>
+                <div class="upload-msg" id="bills-status" role="status" aria-live="polite"></div>
+            </section>
 
             <section class="panel" data-panel="spending">
                 <div class="panel-head">
@@ -418,6 +432,16 @@
                     </div>
                 </div>
                 <div class="field">
+                    <label for="edit-payment">Bill</label>
+                    <select id="edit-payment">
+                        <option value="">Decided by the app</option>
+                        <option value="OPEN">Open</option>
+                        <option value="PAID">Paid</option>
+                        <option value="NOT_NEEDED">Not needed</option>
+                        <option value="NOT_A_BILL">Not a bill</option>
+                    </select>
+                </div>
+                <div class="field">
                     <label for="edit-tags">Tags</label>
                     <input type="text" id="edit-tags" placeholder="e.g. important, zurich" />
                 </div>
@@ -574,7 +598,7 @@
             UID: 'company number',
             INVOICE_NUMBER: 'invoice number',
             VAT: 'VAT',
-            DATES: 'dates',
+            DATES: 'invoice date or due date',
             QR: 'QR code',
         };
 
@@ -582,7 +606,7 @@
             const name = check.registerName;
             if (check.registerStatus === 'MATCH') return `Zefix: ${name}`;
             if (check.registerStatus === 'NAME_DIFFERS') return `Zefix lists this number as ${name}`;
-            if (check.registerStatus === 'NOT_FOUND') return 'Company number is not in Zefix';
+            if (check.registerStatus === 'NOT_FOUND') return 'Company number is not in Zefix. Public offices and VAT groups often are not.';
             if (check.registerStatus === 'UNAVAILABLE') return 'Zefix could not be reached';
             return '';
         }
@@ -613,7 +637,8 @@
             logout: 'Signed out',
         };
 
-        const FIELD_LABELS = { docType: 'Category', correspondent: 'Sender', date: 'Date', amount: 'Amount', tags: 'Tags' };
+        const FIELD_LABELS = { docType: 'Category', correspondent: 'Sender', date: 'Date', amount: 'Amount', tags: 'Tags', payment: 'Bill' };
+        const BILL_LABELS = { OPEN: 'Open', PAID: 'Paid', NOT_NEEDED: 'Not needed', NOT_A_BILL: 'Not a bill' };
         const DECISION_LABELS = { PAY: 'approved', NOT_PAY: 'on hold' };
 
         const PROBLEM_LABELS = {
@@ -839,6 +864,9 @@
             if (data.duplicate) return `already archived (${asn})`;
             if (data.document.noText) return `no text found, so please fill in the details yourself (${asn})`;
             const check = data.invoiceCheck;
+            const { statement } = data;
+            if (statement?.read) return `${statementResult(statement)} · ${asn}`;
+            if (statement) return `${BANK_LABELS[statement.bankId]} statement saved, but its payments could not be read safely. Upload the CAMT.053 file from e-banking for them (${asn})`;
             const verdict = check
                 ? ` · Invoice check: ${check.decision === 'PAY' ? 'approved' : `on hold (${REASON_LABELS[check.reason] || check.reason})`}`
                 : '';
@@ -1086,6 +1114,7 @@
             document.getElementById('edit-sender').value = doc.correspondent;
             document.getElementById('edit-amount').value = doc.amountFormatted;
             document.getElementById('edit-currency').value = doc.currency;
+            document.getElementById('edit-payment').value = doc.paymentStatus || '';
             document.getElementById('edit-tags').value = (doc.tags || []).join(', ');
             if (!editDialog.open) editDialog.showModal();
         }
@@ -1224,6 +1253,7 @@
                         amount: document.getElementById('edit-amount').value,
                         currency: document.getElementById('edit-currency').value,
                         tags: document.getElementById('edit-tags').value,
+                        paymentStatus: document.getElementById('edit-payment').value,
                     }),
                 });
                 const data = await res.json();
@@ -1272,6 +1302,7 @@
 
             allDocuments = data.dms.documents;
             void loadInsurance();
+            void loadBills();
             void loadCosts();
             void loadSpending();
             document.getElementById('logout-form').classList.toggle('hidden', !data.signedIn);
@@ -1285,13 +1316,11 @@
                 [...(data.otherBalances || []).map((b) => `+ ${b.currency} ${b.amount}`), `${data.accounts.length} ${data.accounts.length === 1 ? 'account' : 'accounts'}`].join(' · ');
             document.getElementById('kpi-dms-count').textContent = String(data.dms.documents.length);
             document.getElementById('kpi-dms-volume').textContent = `CHF ${data.dms.totalSwiss} total`;
-            document.getElementById('kpi-matched').textContent =
-                `${data.matches.length} / ${data.dms.documents.length}`;
 
             const vetoes = data.triage.filter((t) => t.decision === 'NOT_PAY').length;
             const approved = data.triage.length - vetoes;
             document.getElementById('kpi-vetoes').textContent = `${vetoes} on hold`;
-            document.getElementById('kpi-approved-note').textContent = `${approved} approved`;
+            document.getElementById('kpi-approved-note').textContent = `${approved} without errors`;
 
             const yearSelect = document.getElementById('export-year');
             const chosenYear = yearSelect.value;
@@ -1350,15 +1379,18 @@
             triageBody.innerHTML = '';
             for (const item of data.triage) {
                 const tr = document.createElement('tr');
-                const invTh = el('th', 'mono', item.invoiceId);
+                const invTh = el('th', 'check-note');
+                invTh.appendChild(el('span', 'mono', item.invoiceId));
                 invTh.scope = 'row';
+                if (item.sender) invTh.appendChild(el('small', '', item.sender));
                 tr.appendChild(invTh);
                 const decTd = el('td', '', undefined, 'Status');
                 const isOk = item.decision === 'PAY';
-                decTd.appendChild(el('span', isOk ? 'badge badge-pos' : 'badge badge-neg', isOk ? 'Approved' : 'Hold'));
+                const partly = isOk && !item.complete;
+                decTd.appendChild(el('span', partly ? 'badge' : isOk ? 'badge badge-pos' : 'badge badge-neg', partly ? 'Partly checked' : isOk ? 'Approved' : 'Hold'));
                 tr.appendChild(decTd);
                 const noteTd = el('td', '', undefined, 'Note');
-                const note = el('div', 'check-note', REASON_LABELS[item.reason] || item.reason);
+                const note = el('div', 'check-note', partly ? 'Look at this one yourself' : REASON_LABELS[item.reason] || item.reason);
                 const missing = item.unchecked.map((f) => UNCHECKED_LABELS[f] || f).join(', ');
                 for (const detail of [registerNote(item), missing && `Could not check: ${missing}`]) {
                     if (detail) note.appendChild(el('small', '', detail));
@@ -1516,6 +1548,7 @@
                 const exclusions = policy.items.length - covers;
                 title = isBill ? 'Insurance bill without a policy' : 'New policy found';
                 details = [
+                    suggestion.person,
                     policy.insurer,
                     policy.kind !== 'OTHER' && POLICY_KIND_LABELS[policy.kind],
                     covers > 0 && `${covers} cover${covers === 1 ? '' : 's'}`,
@@ -1559,10 +1592,12 @@
                 }
             }
             if (!isBill && suggestion.policies > 1) {
-                warnings.push(`This document holds ${suggestion.policies} policies. Only one is filled in here. Use Add Policy for the others.`);
+                if (stored && suggestion.person) details = `For ${suggestion.person}. ${details}`;
             }
-            addButton(stored || isBill ? 'Ignore' : 'Not a policy', false, () => void decideDocument(asn, null));
-            text.append(el('strong', '', title), el('div', '', details), ...warnings.map((w) => el('div', 'suggestion-warning', w)), documentLink(asn));
+            addButton(suggestion.policies > 1 ? 'Ignore document' : stored || isBill ? 'Ignore' : 'Not a policy', false, () => void decideDocument(asn, null));
+            text.append(el('strong', '', title), el('div', '', details));
+            if (!isBill && suggestion.policies > 1) text.append(el('div', '', `One of ${suggestion.policies} policies in this document. Each one is saved on its own.`));
+            text.append(...warnings.map((w) => el('div', 'suggestion-warning', w)), documentLink(asn));
             return card;
         }
 
@@ -1592,6 +1627,7 @@
                 const insurerTh = el('th', 'check-note', policy.insurer);
                 insurerTh.scope = 'row';
                 insurerTh.appendChild(el('small', '', POLICY_KIND_LABELS[policy.kind]));
+                if (policy.person) insurerTh.appendChild(el('small', '', policy.person));
                 if (policy.policyNumber) insurerTh.appendChild(el('small', 'mono', policy.policyNumber));
                 tr.appendChild(insurerTh);
                 tr.appendChild(el('td', '', undefined, 'Covers')).appendChild(coverageList(policy));
@@ -1680,6 +1716,74 @@
             if (cost.asn) source.append(' · ', documentLink(cost.asn));
             if (cost.interval !== 'YEAR') row.appendChild(el('small', 'cost-year', `${cost.currency} ${cost.yearlySwiss} per year`));
             return row;
+        }
+
+        function dueText({ dueDate, daysLeft }) {
+            if (!dueDate) return 'No due date found';
+            const day = swissDate(dueDate);
+            if (daysLeft === null) return `Due ${day}`;
+            if (daysLeft === 0) return 'Due today';
+            return `Due ${day}, ${Math.abs(daysLeft)} ${Math.abs(daysLeft) === 1 ? 'day' : 'days'} ${daysLeft < 0 ? 'ago' : 'left'}`;
+        }
+
+        function billRow(bill) {
+            const row = el('li', 'cost-row bill-row');
+            const name = row.appendChild(el('span', 'spend-name', bill.correspondent));
+            if (bill.daysLeft < 0) name.append(' ', el('span', 'badge badge-neg', 'Overdue'));
+            row.appendChild(el('span', 'spend-amount', `${bill.currency} ${bill.amountSwiss}`));
+            const info = row.appendChild(el('small', 'cost-source'));
+            if (bill.status === 'PAID') info.append(bill.paidOn ? `Paid on ${swissDate(bill.paidOn)}` : 'Paid', bill.automatic ? ', found in your statements' : '');
+            else if (bill.status === 'OPEN') info.append(dueText(bill));
+            else info.append(`From ${swissDate(bill.date)}`);
+            info.append(' · ', documentLink(bill.asn));
+
+            const select = row.appendChild(el('select', 'sort-select'));
+            select.setAttribute('aria-label', `Status of the bill from ${bill.correspondent}`);
+            if (bill.old) select.append(new Option('Choose', ''));
+            select.append(...Object.entries(BILL_LABELS).map(([value, label]) => new Option(label, value)));
+            if (!bill.automatic) select.append(new Option('Let the app decide', 'AUTO'));
+            select.value = bill.old ? '' : bill.status;
+            select.addEventListener('change', async () => {
+                select.disabled = true;
+                const res = await api(`/api/documents/${bill.asn}`, {
+                    method: 'PATCH',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ paymentStatus: select.value === 'AUTO' ? '' : select.value }),
+                });
+                document.getElementById('bills-status').textContent = res.ok
+                    ? `${bill.correspondent}: ${select.selectedOptions[0].textContent}`
+                    : (await res.json()).error || 'Not saved';
+                await loadOverview();
+            });
+            return row;
+        }
+
+        async function loadBills() {
+            const { bills, totals } = await (await api('/api/bills')).json();
+            document.getElementById('bills-empty').classList.toggle('hidden', bills.length > 0);
+            document.getElementById('bills-note').classList.toggle('hidden', bills.length === 0);
+            document.getElementById('bills-summary').replaceChildren(...(totals.length > 0
+                ? totals.map((t) => el('div', '', [`${t.currency} ${t.amountSwiss} open`, t.overdue > 0 && `${t.currency} ${t.overdueSwiss} overdue`].filter(Boolean).join(' · ')))
+                : bills.length > 0 ? [el('div', '', 'Nothing open')] : []));
+            document.getElementById('kpi-bills').textContent = `${bills.filter((b) => b.status === 'OPEN' && !b.old).length} open`;
+            document.getElementById('kpi-bills-note').textContent = totals.map((t) => `${t.currency} ${t.amountSwiss}${t.overdue > 0 ? `, ${t.overdue} overdue` : ''}`).join(' · ') || 'Nothing to pay';
+            const listOf = (some) => {
+                const list = el('ul', 'cost-list');
+                list.append(...some.map(billRow));
+                return list;
+            };
+            const folded = [
+                ['paid', 'Paid', bills.filter((b) => b.status === 'PAID')],
+                ['not-needed', 'Not needed', bills.filter((b) => b.status === 'NOT_NEEDED')],
+                ['old', 'Older bills without a payment', bills.filter((b) => b.old)],
+            ].filter(([, , some]) => some.length > 0).map(([key, title, some]) => {
+                const group = el('details', 'bill-group');
+                group.id = `bills-${key}`;
+                group.open = document.getElementById(group.id)?.open ?? false;
+                group.append(el('summary', '', `${title} (${some.length})`), listOf(some));
+                return group;
+            });
+            document.getElementById('bills-list').replaceChildren(listOf(bills.filter((b) => b.status === 'OPEN' && !b.old)), ...folded);
         }
 
         async function loadCosts() {
@@ -1825,7 +1929,7 @@
             policyStatus.textContent = 'Reading the document...';
             savePolicyBtn.disabled = true;
             try {
-                const res = await api(`/api/insurance/suggestion/${policyDoc.value}`);
+                const res = await api(`/api/insurance/suggestion/${policyDoc.value}${editedPolicyId ? `?policy=${editedPolicyId}` : ''}`);
                 const data = await res.json();
                 if (request !== suggestionRequest) return;
                 if (!res.ok) throw new Error(data.error);
@@ -1838,7 +1942,8 @@
                     showItemLines(data.suggestion.items);
                     filledItems = JSON.stringify(readItemLines());
                 }
-                policyStatus.textContent = 'Filled in from the document. Check every value, above all the cancellation date.';
+                const which = data.policies > 1 ? `This is one of ${data.policies} policies in the document${data.person ? `, for ${data.person}` : ''}. ` : '';
+                policyStatus.textContent = `${which}Filled in from the document. Check every value, above all the cancellation date.`;
             } catch (err) {
                 if (request !== suggestionRequest) return;
                 policyStatus.textContent = err instanceof Error ? err.message : 'The document could not be read';
@@ -1887,7 +1992,7 @@
         function describeEntry({ action, details: d }) {
             if (action === 'update_document_metadata' && d.changes) {
                 const changes = Object.entries(d.changes).map(([field, [from, to]]) => {
-                    const show = (v) => (field === 'docType' ? CATEGORY_LABELS[v] : [v].flat().join(', ')) || '—';
+                    const show = (v) => (field === 'docType' ? CATEGORY_LABELS[v] : field === 'payment' ? (BILL_LABELS[v] || 'decided by the app') : [v].flat().join(', ')) || '—';
                     return `${FIELD_LABELS[field]}: ${show(from)} → ${show(to)}`;
                 });
                 return [`Document ${d.asn}`, ...changes].join(' · ');

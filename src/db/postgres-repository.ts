@@ -1,7 +1,7 @@
 import { type AuditEntry, nextAuditEntry } from '../audit/audit-log.ts';
 import { dumpPostgres } from '../backup/postgres-dump.ts';
 import { invoiceIdFor } from '../dms/invoice-extractor.ts';
-import type { DmsDocStatus, DmsDocType, DmsDocument, DmsTransactionLink } from '../dms/vault.ts';
+import type { BillStatus, DmsDocStatus, DmsDocType, DmsDocument, DmsTransactionLink } from '../dms/vault.ts';
 import type { ExtractedInvoice, InvoiceDecision, RegisterStatus, TriageReason, UncheckedField } from '../domain/invoice-triage.ts';
 import type { BankId, Currency, NormalizedTransaction, ParsedStatement } from '../domain/types.ts';
 import { filterDocuments, findSnippet, foldForSearch, parseGuessed, parseSearchTerms, toStoredText } from './document-search.ts';
@@ -155,6 +155,7 @@ export class PostgresVaultRepository implements VaultRepository {
         );
         await this.pool.query('ALTER TABLE documents ADD COLUMN IF NOT EXISTS deleted_at TEXT');
         await this.pool.query('ALTER TABLE documents ADD COLUMN IF NOT EXISTS guessed TEXT');
+        await this.pool.query('ALTER TABLE documents ADD COLUMN IF NOT EXISTS payment_status TEXT, ADD COLUMN IF NOT EXISTS paid_on TEXT');
         await this.pool.query(
             `CREATE TABLE IF NOT EXISTS deleted_documents (
                 workspace_id UUID NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
@@ -249,7 +250,7 @@ export class PostgresVaultRepository implements VaultRepository {
                 `INSERT INTO ingestion_jobs (workspace_id, bank_connection_id, source_type, source_name, file_sha256, status, entries_count)
                  VALUES ($1, $2, $6, $3, $4, 'processed', $5)
                  RETURNING id`,
-                [ws, connId, statement.sourceFile, statement.fileSha256, statement.transactions.length, statement.bankId === 'revolut' ? 'bank_csv' : 'camt053_xml'],
+                [ws, connId, statement.sourceFile, statement.fileSha256, statement.transactions.length, statement.sourceType ?? 'camt053_xml'],
             );
             jobId = jobRes.rows[0].id;
         }
@@ -372,6 +373,16 @@ export class PostgresVaultRepository implements VaultRepository {
             remittanceInfo: r.remittance_info,
             sourceFile: 'postgres',
         }));
+    }
+
+    async deleteTransactions(iban: string, refs: readonly string[]): Promise<void> {
+        for (const ref of refs) {
+            await this.getPool().query(
+                `DELETE FROM transactions WHERE workspace_id = $1 AND acct_svcr_ref = $2
+                 AND bank_account_id IN (SELECT id FROM bank_accounts WHERE workspace_id = $1 AND iban = $3)`,
+                [this.wsId(), ref, iban],
+            );
+        }
     }
 
     private async ensureCorrespondent(name: string, iban: string | null): Promise<string> {
@@ -621,7 +632,8 @@ export class PostgresVaultRepository implements VaultRepository {
         const updated = await pool.query<{ id: string }>(
             `UPDATE documents
              SET correspondent_id = $1, document_type_id = $2, title = $3, archive_pdfa_path = $4,
-                 due_date = $5, qr_currency = $6, qr_amount_minor = $7, guessed = $8
+                 due_date = $5, qr_currency = $6, qr_amount_minor = $7, guessed = $8,
+                 payment_status = $11, paid_on = $12
              WHERE workspace_id = $9 AND asn = $10
              RETURNING id`,
             [
@@ -635,6 +647,8 @@ export class PostgresVaultRepository implements VaultRepository {
                 (patch.guessed ?? existing.guessed)?.join(',') ?? null,
                 ws,
                 asn,
+                (patch.paymentStatus === undefined ? existing.paymentStatus : patch.paymentStatus) ?? null,
+                (patch.paidOn === undefined ? existing.paidOn : patch.paidOn) ?? null,
             ],
         );
 
@@ -997,6 +1011,8 @@ interface PgDocRow {
     original_path: string;
     deleted_at: string | null;
     guessed: string | null;
+    payment_status: string | null;
+    paid_on: string | null;
 }
 
 function pgRowToDmsDoc(row: PgDocRow): DmsDocument {
@@ -1025,5 +1041,7 @@ function pgRowToDmsDoc(row: PgDocRow): DmsDocument {
         sourceFile: row.original_path,
         excerpt: row.ocr_text ?? null,
         guessed: parseGuessed(row.guessed),
+        paymentStatus: row.payment_status as BillStatus | null,
+        paidOn: row.paid_on,
     };
 }

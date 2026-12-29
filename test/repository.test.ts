@@ -37,6 +37,12 @@ async function runRepositoryContractSuite(repo: VaultRepository): Promise<void> 
     const revolutAccount = (await repo.listAccounts()).find((a) => a.bankId === 'revolut');
     assert.deepEqual([revolutAccount?.iban, revolutAccount?.closingBalanceMinor, revolutAccount?.balanceAsOf, revolutAccount?.txCount], ['REVOLUT-USD', 9500n, '2026-11-03', 2]);
 
+    // Entries can be taken out again when a better file replaces them.
+    const own = (await repo.listTransactions()).filter((t) => t.bankId === 'revolut');
+    await repo.deleteTransactions('REVOLUT-USD', [own[0].acctSvcrRef]);
+    await repo.deleteTransactions('CH9300762011623852957', [own[1].acctSvcrRef]);
+    assert.deepEqual((await repo.listTransactions()).filter((t) => t.bankId === 'revolut').map((t) => t.acctSvcrRef), [own[1].acctSvcrRef]);
+
     const docs = scanInboxDocuments('fixtures/dms-inbox');
     const docRes = await repo.insertDocuments(docs);
     assert.equal(docRes.insertedCount, 3);
@@ -84,6 +90,13 @@ async function runRepositoryContractSuite(repo: VaultRepository): Promise<void> 
     assert.equal(edited?.excerpt, letter.excerpt);
     const corrected = await repo.updateDocumentMetadata(asn, { date: '2027-03-31', currency: 'EUR', amountMinor: 1995n });
     assert.deepEqual([corrected?.date, corrected?.currency, corrected?.amountMinor, corrected?.docType], ['2027-03-31', 'EUR', 1995n, 'GOVERNMENT']);
+
+    assert.deepEqual([corrected?.paymentStatus, corrected?.paidOn], [null, null]);
+    await repo.updateDocumentMetadata(asn, { paymentStatus: 'PAID', paidOn: '2027-03-30' });
+    const paid = await repo.updateDocumentMetadata(asn, { docType: 'TAX' });
+    assert.deepEqual([paid?.paymentStatus, paid?.paidOn], ['PAID', '2027-03-30']);
+    const unpaid = await repo.updateDocumentMetadata(asn, { docType: 'GOVERNMENT', paymentStatus: null, paidOn: null });
+    assert.deepEqual([unpaid?.paymentStatus, unpaid?.paidOn], [null, null]);
 
     const match = matchDmsTransactionsWithCobol(docRes.documents, [zkbStmt]);
     await repo.saveLinks(match.links);

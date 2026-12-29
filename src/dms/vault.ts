@@ -41,6 +41,8 @@ export type DmsDocType = (typeof DMS_DOC_TYPES)[number];
 export type DmsDocStatus = 'A' | 'M' | 'U';
 /** A detail the app could not find in the document. */
 export type GuessedField = 'sender' | 'date';
+export const BILL_STATUSES = ['OPEN', 'PAID', 'NOT_NEEDED', 'NOT_A_BILL'] as const;
+export type BillStatus = (typeof BILL_STATUSES)[number];
 
 export interface DmsDocument {
     asn: number;
@@ -59,6 +61,9 @@ export interface DmsDocument {
     excerpt?: string | null;
     /** Null for documents stored before the app kept track of this. */
     guessed?: GuessedField[] | null;
+    /** What someone chose for a bill. Null leaves it to the app. */
+    paymentStatus?: BillStatus | null;
+    paidOn?: string | null;
 }
 
 export interface DmsIngestResult {

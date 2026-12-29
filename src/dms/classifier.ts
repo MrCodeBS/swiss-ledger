@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { extname, join } from 'node:path';
+import { readUbsHeader } from '../connectors/ubs-pdf-parser.ts';
 import { validateQrrReference } from '../domain/qr-mod10.ts';
 import { normalizeIban, validateIbanMod97 } from '../domain/swiss-validators.ts';
 import type { Currency } from '../domain/types.ts';
@@ -406,6 +407,7 @@ export function classifyAndExtractDocument(input: {
 }): ClassifiedDocument {
     const { filename } = input;
     const text = input.text.slice(0, MAX_ANALYSED_CHARS);
+    const account = readUbsHeader(text);
     const embeddedSpc = findEmbeddedQrBillPayload(input.text);
 
     let qrIban: string | null = null;
@@ -427,13 +429,14 @@ export function classifyAndExtractDocument(input: {
         }
     }
 
-    const foundDate = detectDate(`${filename}\n${text}`);
+    const foundDate = account?.until ?? detectDate(`${filename}\n${text}`);
     const date = foundDate ?? new Date().toISOString().slice(0, 10);
-    const detectedMoney = detectAmount(text);
+    // The totals on an account statement are not an amount to pay.
+    const detectedMoney = account ? { currency: account.currency, amountMinor: 0n } : detectAmount(text);
     const currency = qrCurrency ?? detectedMoney.currency;
     const amountMinor = qrAmountMinor !== null && qrAmountMinor > 0n ? qrAmountMinor : detectedMoney.amountMinor;
     const qrrReference = qrQrr ?? detectQrr(text);
-    const iban = qrIban ?? detectIban(text);
+    const iban = qrIban ?? account?.iban ?? detectIban(text);
 
     const firstLines = text
         .split(/\r?\n/)
@@ -443,7 +446,7 @@ export function classifyAndExtractDocument(input: {
         .join(' ');
     const excerpt = firstLines ? firstLines.slice(0, 280) : null;
 
-    const sender: Sender = qrCreditor ? { name: qrCreditor.slice(0, 32) } : detectSender(text, filename);
+    const sender: Sender = account ? { name: 'UBS Switzerland AG', defaultType: 'BANK_STMT' } : qrCreditor ? { name: qrCreditor.slice(0, 32) } : detectSender(text, filename);
     const guessed: GuessedField[] = [];
     if (sender.guessed) guessed.push('sender');
     if (!foundDate) guessed.push('date');
@@ -461,7 +464,7 @@ export function classifyAndExtractDocument(input: {
 
     const cobol = classifyWithCobolBinary(buildDocClassifyInput(filenameWords, textWords, date, qrrReference, hint));
     const corpus = toCorpus([...filenameWords.split(' ').filter(Boolean), ...textWords]);
-    const docType = cobol?.docType ?? scoreCategory(corpus, hint);
+    const docType = account ? 'BANK_STMT' : (cobol?.docType ?? scoreCategory(corpus, hint));
 
     return {
         docType,
@@ -471,7 +474,7 @@ export function classifyAndExtractDocument(input: {
         amountMinor,
         qrrReference,
         iban,
-        tags: cobol?.tags ?? buildAutoTags(corpus, date, docType, Boolean(qrrReference)),
+        tags: (!account && cobol?.tags) || buildAutoTags(corpus, date, docType, Boolean(qrrReference)),
         excerpt,
         guessed,
         engine: cobol ? 'gnucobol' : 'ts-fallback',

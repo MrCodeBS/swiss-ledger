@@ -10,7 +10,7 @@ export interface PrintedCoverage {
     items: PrintedItem[];
     /** Lines that became items or are table headings. */
     usedLines: Set<number>;
-    /** What is paid in percent, such as "Zahnpflegeversicherung: 75 % der Kosten". */
+    /** Details without an amount, such as "Zahnpflegeversicherung: 75 % der Kosten". */
     shares: string[];
 }
 
@@ -50,6 +50,10 @@ const COVERED_LIST = /^(?:versicherte (?:gefahren|risiken|leistungen|sachen)|(?:
 /** Heads a list of premiums, such as "Versicherungen nach KVG    Monatsprämie CHF". */
 export const PREMIUM_HEAD = /(?:monats|quartals|jahres)prämien?(?:\s+(?:in\s+)?(?:CHF|EUR|USD))?$/i;
 const LAW = /^(?:KVG|VVG)\s+/;
+/** A product name that says little by itself, such as "beispielo plus (VVG)   41.30". What it covers is printed below. */
+const PRODUCT = /^(\p{L}.{1,60}?\s*\((?:KVG|VVG)\))\s+\d[\d'’]*\.\d{2}$/u;
+const END_OF_PRODUCT = /^(?:total|schadenversicherung|summenversicherung|versicherungsdauer|stillschweigend|AVB|ZB|ZVB)\b|\d{2}\.\d{2}\.\d{4}/i;
+const MAX_DETAILS = 6;
 const TERMS_VERSION = /\s*\((?:AVB|ZVB|Ausgabe)[^)]*\)/i;
 const AT_MOST = new RegExp(String.raw`^(?:höchstens|maximal|max\.)\s+(${CURRENCY}\s*(?:${DIGITS})(?:${CENTS})?)\s+(?:pro|je)\s+(?:kalender)?jahr\b`, 'i');
 /** Whoever is insured through an employer leaves accidents out of the health insurance. */
@@ -205,6 +209,20 @@ export function readCoverage(lines: readonly string[]): PrintedCoverage {
         }
         if (inPremiumList) {
             const name = premiumListName(line);
+            const product = name ? null : PRODUCT.exec(line)?.[1].replace(/\s+/g, ' ');
+            if (product) {
+                usedLines.add(i);
+                const details: string[] = [];
+                while (details.length < MAX_DETAILS && lines[i + 1] && !END_OF_PRODUCT.test(lines[i + 1]) && !PRODUCT.test(lines[i + 1]) && !premiumListName(lines[i + 1])) {
+                    details.push(lines[(i += 1)].replace(/\s+/g, ' '));
+                    usedLines.add(i);
+                }
+                const [what, ...rest] = details;
+                add(i, { name: (what ? `${product}: ${what}` : product).slice(0, MAX_NAME_CHARS), covered: true, limitMinor: null, deductibleMinor: null, currency: null });
+                if (rest.length > 0) shares.push(`${product}: ${rest.join(', ')}`);
+                listed = undefined;
+                continue;
+            }
             const limit = AT_MOST.exec(line);
             if (/^total\b/i.test(line)) inPremiumList = false;
             if (name) {

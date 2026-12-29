@@ -2,7 +2,7 @@ import { amountOnLine, findDate } from '../dms/classifier.ts';
 import { lastDayOfNoticeWithCobol } from '../cobol/insurance.ts';
 import type { Currency } from '../domain/types.ts';
 import { PREMIUM_HEAD, readCoverage } from './coverage-reader.ts';
-import { healthDeadlines, readNotes } from './notes.ts';
+import { healthDeadlines, INSURED, readNotes } from './notes.ts';
 import type { InsurancePolicy, PolicyKind, PremiumPeriod } from './policy.ts';
 
 /** Values found in a policy document. Anything unclear stays null for the user to fill in. */
@@ -20,7 +20,7 @@ const KIND_WORDS: Array<[PolicyKind, RegExp]> = [
     ['TRAVEL', /reiseversicherung|annullation|travel insurance/gi],
     ['LIFE', /lebensversicherung|todesfall|life insurance/gi],
     ['BUILDING', /gebäudeversicherung|building insurance/gi],
-    ['HEALTH', /krankenkasse|krankenversicherung|krankenpflege|grundversicherung|health insurance|\bKVG\b/gi],
+    ['HEALTH', /krankenkasse|krankenversicherung|krankenpflege|grundversicherung|spitalzusatz|spitaltaggeld|krankenzusatz|health insurance|\bKVG\b/gi],
     ['LIABILITY', /haftpflicht|liability/gi],
     ['ACCIDENT', /unfallversicherung|unfalldeckung|accident insurance|accident cover/gi],
 ];
@@ -34,10 +34,13 @@ const PERIOD_WORDS: Array<[PremiumPeriod, RegExp]> = [
 
 const NUMBER_LABEL =
     /(?:policen?|vertrags?|versicherungsschein|policy|contract)[-\s]*(?:nr\b\.?|nummer|no\b\.?|number)\s*:?\s*([A-Z]{0,4}[ .-]?\d[\d./-]*(?: \d[\d./-]*)*)/i;
+/** Health insurers identify a policy by the number of the insured person. */
+const PERSON_NUMBER = /versicherten[-\s]*(?:nr\b\.?|nummer)\s*:?\s*(\d[\d.-]{4,20})/i;
 /** Some insurers print "Police 12.345.678" without "Nr.". */
 const SHORT_NUMBER_LABEL = /\b(?:police|policy)\s*:?\s*([A-Z]{0,4}[ .-]?\d[\d./-]*(?: \d[\d./-]*)*)/i;
 const DEDUCTIBLE = /selbstbehalt|franchise|deductible/i;
 const PREMIUM = /prämie|premium/i;
+const PERIOD_TOTAL = /^total (?:pro|per) (?:monat|quartal|halbjahr|jahr|month|quarter|year)\b/i;
 const PREMIUM_TOTAL = /total|gesamt|zu bezahlen/i;
 const END = /ablauf|vertragsende|vertragsdauer|versicherungsdauer|(?:gültig|läuft) bis|expiry|valid until|end of (?:contract|policy)/i;
 const CANCEL_BY = /kündbar bis|kündigung.{0,40}\bbis\b|cancel.{0,40}\bby\b/i;
@@ -129,7 +132,8 @@ function readPolicyNumber(text: string): string | null {
     const labelled = NUMBER_LABEL.exec(text)?.[1];
     if (labelled) return labelled.trim().slice(0, 40);
     const short = SHORT_NUMBER_LABEL.exec(text)?.[1].trim() ?? '';
-    return short.replace(/\D/g, '').length >= 6 && !findDate(short) ? short.slice(0, 40) : null;
+    if (short.replace(/\D/g, '').length >= 6 && !findDate(short)) return short.slice(0, 40);
+    return PERSON_NUMBER.exec(text)?.[1] ?? null;
 }
 
 const cleanText = (text: string) => text.normalize('NFC').slice(0, 200_000);
@@ -164,10 +168,42 @@ export function hasPolicyTitle(text: string): boolean {
     return lines.slice(0, 15).some((l) => CLEAR_TITLE.test(l)) || lines.some((l) => l.length <= 60 && POLICY_HEADING.test(l));
 }
 
-/** How many policies a document holds. Insurers send those of a family together. */
-export function countPolicies(text: string): number {
-    const numbers = linesOf(cleanText(text)).filter((l) => /^policen?[-\s]*(?:nr|nummer)/i.test(l)).flatMap((l) => NUMBER_LABEL.exec(l)?.[1].replace(/\D/g, '') ?? []);
-    return Math.max(1, new Set(numbers).size);
+const NUMBER_LINE = /^policen?[-\s]*(?:nr|nummer)/i;
+/** "Anna Muster, 8000 Zürich". The insured person is the first one after the number. */
+const PERSON_LINE = /^(\p{Lu}[\p{L}.'’ -]{2,60}), \d{4} \p{Lu}/u;
+
+/** The lines of each policy in a document. A page with a known number belongs to the same policy. */
+function splitPolicies(lines: readonly string[]): string[][] {
+    const parts = new Map<string, string[]>();
+    let current: string[] = [];
+    lines.forEach((line, i) => {
+        const number = NUMBER_LINE.test(line) ? NUMBER_LABEL.exec(line)?.[1].replace(/\D/g, '') : undefined;
+        if (number) {
+            const known = parts.get(number);
+            // The heading is printed above the number.
+            const heading = POLICY_HEADING.test(lines[i - 1] ?? '') ? [lines[i - 1]] : [];
+            if (known !== current) {
+                if (heading.length > 0) current.pop();
+                current = known ?? [];
+                current.push(...heading);
+                parts.set(number, current);
+            }
+        }
+        current.push(line);
+    });
+    return [...parts.values()];
+}
+
+/** Every policy in a document. Insurers send those of a family together. */
+export function readPolicies(text: string): PolicySuggestion[] {
+    const parts = documentRole(text) === 'POLICY' ? splitPolicies(linesOf(cleanText(text))) : [];
+    if (parts.length < 2) return [readPolicy(text)];
+    return parts.map((lines) => {
+        const policy = readPolicy(lines.join('\n'));
+        const person = lines.map((l) => PERSON_LINE.exec(l)?.[1]).find(Boolean);
+        const coverage = [person && `${INSURED}${person}`, policy.coverage].filter(Boolean).join('\n').slice(0, MAX_COVERAGE_CHARS);
+        return { ...policy, coverage: coverage || null };
+    });
 }
 
 export function readPolicy(text: string): PolicySuggestion {
@@ -181,7 +217,8 @@ export function readPolicy(text: string): PolicySuggestion {
         return null;
     };
 
-    const premiums = amountsFor(lines, PREMIUM);
+    const labelled = amountsFor(lines, PREMIUM);
+    const premiums = labelled.length > 0 ? labelled : amountsFor(lines, PERIOD_TOTAL);
     const totals = premiums.filter((p) => PREMIUM_TOTAL.test(p.line));
     const premium = onlyAmount(totals) ?? grandTotal(totals) ?? onlyAmount(premiums);
     const premiumLine = premiums.find((p) => p.amountMinor === premium?.amountMinor)?.line ?? '';
