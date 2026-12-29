@@ -139,6 +139,8 @@ const BILL_TITLE = /^(?:prämien)?rechnung\b|^(?:premium )?invoice\b|^(?:zahlung
 const POLICY_TITLE = /\bpolicen?\b|versicherungs(?:police|ausweis|schein|vertrag)|\bpolicy\b/i;
 /** Clear enough to count whatever category the document was filed under. */
 const CLEAR_TITLE = /versicherungs(?:police|schein|vertrag)\b|\binsurance policy\b/i;
+/** A heading such as "Police Grundversicherung (KVG)", which can come after a cover letter. */
+const POLICY_HEADING = /^police\s+\p{L}*versicherung\b/iu;
 /** Letters that mention a policy but are not one. */
 const OTHER_TITLE = /leistungsabrechnung|schadenmeldung|schadenanzeige|offerte|(?<!gemäss )\bantrag|kündigungsbestätigung|\bquote\b|\bclaim\b/i;
 
@@ -158,7 +160,14 @@ export function documentRole(text: string): 'POLICY' | 'BILL' | 'OTHER' {
 }
 
 export function hasPolicyTitle(text: string): boolean {
-    return linesOf(cleanText(text)).slice(0, 15).some((l) => CLEAR_TITLE.test(l));
+    const lines = linesOf(cleanText(text));
+    return lines.slice(0, 15).some((l) => CLEAR_TITLE.test(l)) || lines.some((l) => l.length <= 60 && POLICY_HEADING.test(l));
+}
+
+/** How many policies a document holds. Insurers send those of a family together. */
+export function countPolicies(text: string): number {
+    const numbers = linesOf(cleanText(text)).filter((l) => /^policen?[-\s]*(?:nr|nummer)/i.test(l)).flatMap((l) => NUMBER_LABEL.exec(l)?.[1].replace(/\D/g, '') ?? []);
+    return Math.max(1, new Set(numbers).size);
 }
 
 export function readPolicy(text: string): PolicySuggestion {

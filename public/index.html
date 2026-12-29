@@ -1535,6 +1535,10 @@
                 details = `This ${POLICY_KIND_LABELS[policy.kind].toLowerCase()} policy is from ${policy.insurer}. You already have ${storedName}. ${describeOldPolicy(stored)}`;
                 addButton('It replaces the old one', true, () => openPolicy({ ...policy, id: null }, `Saving replaces ${storedName}. ${describeOldPolicy(stored)}`, stored.id));
                 addButton('Keep both', false, asNew);
+            } else if (result === 'EARLIER') {
+                title = 'Policy from before you changed insurer?';
+                details = `This ${POLICY_KIND_LABELS[policy.kind].toLowerCase()} policy is from ${policy.insurer} and older than ${storedName}. Save it if it still runs or you have to cancel it.`;
+                addButton('Check and save', true, asNew);
             } else if (result === 'SAME') {
                 title = 'Another document for a policy you have';
                 details = `${storedName}. It is not newer than the policy you saved.`;
@@ -1553,6 +1557,9 @@
                 if (result === 'NEW' && sameKind) {
                     addButton(`Replaces ${other.policyNumber || other.insurer}`, false, () => openPolicy({ ...policy, id: null }, `Saving replaces ${name}. ${describeOldPolicy(other)}`, other.id));
                 }
+            }
+            if (!isBill && suggestion.policies > 1) {
+                warnings.push(`This document holds ${suggestion.policies} policies. Only one is filled in here. Use Add Policy for the others.`);
             }
             addButton(stored || isBill ? 'Ignore' : 'Not a policy', false, () => void decideDocument(asn, null));
             text.append(el('strong', '', title), el('div', '', details), ...warnings.map((w) => el('div', 'suggestion-warning', w)), documentLink(asn));
