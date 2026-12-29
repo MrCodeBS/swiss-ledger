@@ -1,0 +1,295 @@
+>>SOURCE FORMAT FREE
+IDENTIFICATION DIVISION.
+PROGRAM-ID. POLICY-CHECK.
+
+*> Compares insurance documents with the policies that are already stored,
+*> and looks for coverage amounts that cannot be right. Reads from
+*> standard input, policies first:
+*>   POLICY|<no>|<number>|<insurer>|<kind>|<end>
+*>   DOC|<no>|<POLICY or BILL>|<number>|<insurer>|<kind>|<end>
+*>   ITEM|<no>|<insured sum>|<deductible>        in centimes, or empty
+*> Number, end and amounts may be empty. Writes one line for each DOC:
+*>   NEW|<no>                 belongs to no stored policy
+*>   RENEWAL|<no>|<policy>    same policy, but it ends later
+*>   SAME|<no>|<policy>       nothing newer than what is stored
+*>   BILL|<no>|<policy>       bill for that policy
+*>   MAYBE|<no>|<policy>      looks alike, a person has to decide
+*>   SWITCH|<no>|<policy>     same kind, but from another insurer
+*> and for each ITEM, OK|<no> or CHECK|<no>. The last line is
+*> END|<DOC and ITEM lines>. Any wrong line ends with ERROR|<reason>.
+
+ENVIRONMENT DIVISION.
+INPUT-OUTPUT SECTION.
+FILE-CONTROL.
+    SELECT IN-LINES ASSIGN TO KEYBOARD
+        ORGANIZATION IS LINE SEQUENTIAL
+        FILE STATUS IS WS-IN-STATUS.
+
+DATA DIVISION.
+FILE SECTION.
+FD IN-LINES.
+01 FD-IN-LINE            PIC X(250).
+
+WORKING-STORAGE SECTION.
+COPY "FILESTAT.cpy".
+
+78 MAX-POLICIES          VALUE 500.
+
+01 WS-LINE               PIC X(250) VALUE SPACES.
+01 WS-EOF-FLAG           PIC X(01) VALUE "N".
+   88 EOF-REACHED        VALUE "Y".
+01 WS-ERROR              PIC X(32) VALUE SPACES.
+
+01 WS-FIELDS.
+   05 WS-KIND-OF-LINE    PIC X(08).
+      88 LINE-POLICY     VALUE "POLICY".
+      88 LINE-DOC        VALUE "DOC".
+      88 LINE-ITEM       VALUE "ITEM".
+   05 WS-F               PIC X(80) OCCURS 6 TIMES.
+
+01 WS-POLICIES.
+   05 WS-POLICY          OCCURS MAX-POLICIES TIMES.
+      10 PL-NO           PIC 9(06).
+      10 PL-NUMBER       PIC X(40).
+      10 PL-INSURER      PIC X(80).
+      10 PL-KIND         PIC X(16).
+      10 PL-END          PIC X(10).
+01 WS-POLICY-COUNT       PIC 9(04) COMP VALUE 0.
+01 WS-IDX                PIC 9(04) COMP VALUE 0.
+
+01 WS-DOC.
+   05 DC-NO              PIC 9(06).
+   05 DC-ROLE            PIC X(08).
+      88 DOC-IS-POLICY   VALUE "POLICY".
+      88 DOC-IS-BILL     VALUE "BILL".
+   05 DC-NUMBER          PIC X(40).
+   05 DC-INSURER         PIC X(80).
+   05 DC-KIND            PIC X(16).
+      88 DOC-KIND-UNKNOWN VALUE "OTHER".
+   05 DC-END             PIC X(10).
+01 WS-SAME-NUMBER        PIC 9(04) COMP VALUE 0.
+01 WS-LOOKS-ALIKE        PIC 9(04) COMP VALUE 0.
+01 WS-ALIKE-COUNT        PIC 9(04) COMP VALUE 0.
+01 WS-SAME-KIND          PIC 9(04) COMP VALUE 0.
+01 WS-KIND-COUNT         PIC 9(04) COMP VALUE 0.
+01 WS-SWITCH             PIC 9(04) COMP VALUE 0.
+01 WS-MATCH              PIC 9(04) COMP VALUE 0.
+01 WS-RESULT             PIC X(08) VALUE SPACES.
+
+01 WS-NUMBER-TEXT        PIC X(80) VALUE SPACES.
+01 WS-NUMBER             PIC 9(06) VALUE 0.
+01 WS-DATE-TEXT          PIC X(80) VALUE SPACES.
+01 WS-DATE-NUMBER        PIC 9(08) VALUE 0.
+
+01 WS-AMOUNT-TEXT        PIC X(80) VALUE SPACES.
+01 WS-AMOUNT             PIC S9(15) COMP-3 VALUE 0.
+01 WS-LIMIT              PIC S9(15) COMP-3 VALUE 0.
+01 WS-LINE-COUNT         PIC 9(06) VALUE 0.
+01 WS-DISP-NO            PIC Z(5)9.
+01 WS-DISP-MATCH         PIC Z(5)9.
+
+PROCEDURE DIVISION.
+MAIN-PARA.
+    OPEN INPUT IN-LINES
+    IF NOT IN-OK
+        DISPLAY "ERROR|OPEN_STDIN|" WS-IN-STATUS
+        MOVE RC-IO-ERR TO RETURN-CODE
+        STOP RUN
+    END-IF
+
+    PERFORM UNTIL EOF-REACHED
+        READ IN-LINES INTO WS-LINE
+            AT END
+                SET EOF-REACHED TO TRUE
+            NOT AT END
+                IF WS-LINE NOT = SPACES
+                    PERFORM PROCESS-LINE
+                END-IF
+        END-READ
+    END-PERFORM
+    CLOSE IN-LINES
+
+    MOVE WS-LINE-COUNT TO WS-DISP-NO
+    DISPLAY "END|" FUNCTION TRIM(WS-DISP-NO)
+    MOVE RC-OK TO RETURN-CODE
+    STOP RUN.
+
+PROCESS-LINE.
+    MOVE SPACES TO WS-FIELDS
+    UNSTRING WS-LINE DELIMITED BY "|"
+        INTO WS-KIND-OF-LINE WS-F(1) WS-F(2) WS-F(3) WS-F(4) WS-F(5) WS-F(6)
+    END-UNSTRING
+    IF NOT LINE-POLICY AND NOT LINE-DOC AND NOT LINE-ITEM
+        MOVE "UNKNOWN_LINE" TO WS-ERROR
+        PERFORM STOP-WITH-ERROR
+    END-IF
+
+    MOVE WS-F(1) TO WS-NUMBER-TEXT
+    PERFORM READ-NUMBER
+    EVALUATE TRUE
+        WHEN LINE-POLICY
+            PERFORM STORE-POLICY
+        WHEN LINE-DOC
+            PERFORM READ-DOCUMENT
+            PERFORM FIND-POLICY
+            PERFORM DECIDE-RESULT
+        WHEN LINE-ITEM
+            PERFORM CHECK-ITEM
+    END-EVALUATE.
+
+STORE-POLICY.
+    IF WS-POLICY-COUNT = MAX-POLICIES
+        MOVE "TOO_MANY" TO WS-ERROR
+        PERFORM STOP-WITH-ERROR
+    END-IF
+    MOVE WS-F(5) TO WS-DATE-TEXT
+    PERFORM CHECK-DATE
+    ADD 1 TO WS-POLICY-COUNT
+    MOVE WS-NUMBER TO PL-NO(WS-POLICY-COUNT)
+    MOVE WS-F(2) TO PL-NUMBER(WS-POLICY-COUNT)
+    MOVE WS-F(3) TO PL-INSURER(WS-POLICY-COUNT)
+    MOVE WS-F(4) TO PL-KIND(WS-POLICY-COUNT)
+    MOVE WS-F(5) TO PL-END(WS-POLICY-COUNT).
+
+READ-DOCUMENT.
+    ADD 1 TO WS-LINE-COUNT
+    MOVE WS-NUMBER TO DC-NO
+    MOVE WS-F(2) TO DC-ROLE
+    IF NOT DOC-IS-POLICY AND NOT DOC-IS-BILL
+        MOVE "ROLE" TO WS-ERROR
+        PERFORM STOP-WITH-ERROR
+    END-IF
+    MOVE WS-F(3) TO DC-NUMBER
+    MOVE WS-F(4) TO DC-INSURER
+    MOVE WS-F(5) TO DC-KIND
+    MOVE WS-F(6) TO WS-DATE-TEXT
+    PERFORM CHECK-DATE
+    MOVE WS-F(6) TO DC-END.
+
+*> The policy number decides. Only when one side has no number may insurer
+*> and kind hint at a policy, and only if exactly one policy fits.
+FIND-POLICY.
+    MOVE 0 TO WS-SAME-NUMBER WS-LOOKS-ALIKE WS-ALIKE-COUNT
+    MOVE 0 TO WS-SAME-KIND WS-KIND-COUNT WS-SWITCH
+    PERFORM VARYING WS-IDX FROM 1 BY 1 UNTIL WS-IDX > WS-POLICY-COUNT
+        IF DC-KIND = PL-KIND(WS-IDX)
+            ADD 1 TO WS-KIND-COUNT
+            MOVE WS-IDX TO WS-SAME-KIND
+        END-IF
+        EVALUATE TRUE
+            WHEN DC-NUMBER NOT = SPACES AND DC-NUMBER = PL-NUMBER(WS-IDX)
+                IF WS-SAME-NUMBER = 0
+                    MOVE WS-IDX TO WS-SAME-NUMBER
+                END-IF
+            WHEN DC-NUMBER NOT = SPACES AND PL-NUMBER(WS-IDX) NOT = SPACES
+                CONTINUE
+            WHEN DC-INSURER = PL-INSURER(WS-IDX)
+                IF DC-KIND = PL-KIND(WS-IDX) OR (DOC-IS-BILL AND DOC-KIND-UNKNOWN)
+                    ADD 1 TO WS-ALIKE-COUNT
+                    MOVE WS-IDX TO WS-LOOKS-ALIKE
+                END-IF
+        END-EVALUATE
+    END-PERFORM
+
+*>  With two policies of a kind, nobody can tell which one was replaced.
+    IF DOC-IS-POLICY AND NOT DOC-KIND-UNKNOWN AND WS-KIND-COUNT = 1
+        IF DC-INSURER NOT = PL-INSURER(WS-SAME-KIND)
+            MOVE WS-SAME-KIND TO WS-SWITCH
+        END-IF
+    END-IF.
+
+DECIDE-RESULT.
+    MOVE WS-SAME-NUMBER TO WS-MATCH
+    EVALUATE TRUE
+        WHEN WS-SAME-NUMBER = 0 AND WS-ALIKE-COUNT = 1
+            MOVE "MAYBE" TO WS-RESULT
+            MOVE WS-LOOKS-ALIKE TO WS-MATCH
+        WHEN WS-SAME-NUMBER = 0 AND WS-SWITCH > 0
+            MOVE "SWITCH" TO WS-RESULT
+            MOVE WS-SWITCH TO WS-MATCH
+        WHEN WS-SAME-NUMBER = 0
+            MOVE "NEW" TO WS-RESULT
+        WHEN DOC-IS-BILL
+            MOVE "BILL" TO WS-RESULT
+        WHEN DC-END = SPACES OR PL-END(WS-MATCH) = SPACES
+            MOVE "MAYBE" TO WS-RESULT
+*>      Dates written as YYYY-MM-DD sort like text.
+        WHEN DC-END > PL-END(WS-MATCH)
+            MOVE "RENEWAL" TO WS-RESULT
+        WHEN OTHER
+            MOVE "SAME" TO WS-RESULT
+    END-EVALUATE
+
+    MOVE DC-NO TO WS-DISP-NO
+    IF WS-MATCH = 0
+        DISPLAY FUNCTION TRIM(WS-RESULT) "|" FUNCTION TRIM(WS-DISP-NO)
+    ELSE
+        MOVE PL-NO(WS-MATCH) TO WS-DISP-MATCH
+        DISPLAY FUNCTION TRIM(WS-RESULT) "|" FUNCTION TRIM(WS-DISP-NO)
+            "|" FUNCTION TRIM(WS-DISP-MATCH)
+    END-IF.
+
+*> A sum of zero, or a deductible as high as the sum, means nothing would
+*> ever be paid. More likely the two columns were mixed up.
+CHECK-ITEM.
+    ADD 1 TO WS-LINE-COUNT
+    MOVE WS-F(2) TO WS-AMOUNT-TEXT
+    PERFORM READ-AMOUNT
+    MOVE WS-AMOUNT TO WS-LIMIT
+    MOVE WS-F(3) TO WS-AMOUNT-TEXT
+    PERFORM READ-AMOUNT
+
+    MOVE WS-NUMBER TO WS-DISP-NO
+    IF WS-F(2) NOT = SPACES
+            AND (WS-LIMIT = 0 OR (WS-F(3) NOT = SPACES AND WS-AMOUNT >= WS-LIMIT))
+        DISPLAY "CHECK|" FUNCTION TRIM(WS-DISP-NO)
+    ELSE
+        DISPLAY "OK|" FUNCTION TRIM(WS-DISP-NO)
+    END-IF.
+
+READ-NUMBER.
+    IF WS-NUMBER-TEXT = SPACES OR FUNCTION TEST-NUMVAL(WS-NUMBER-TEXT) NOT = 0
+        MOVE "NUMBER" TO WS-ERROR
+        PERFORM STOP-WITH-ERROR
+    END-IF
+    COMPUTE WS-NUMBER = FUNCTION NUMVAL(WS-NUMBER-TEXT)
+        ON SIZE ERROR
+            MOVE "TOO_LARGE" TO WS-ERROR
+            PERFORM STOP-WITH-ERROR
+    END-COMPUTE.
+
+READ-AMOUNT.
+    MOVE 0 TO WS-AMOUNT
+    IF WS-AMOUNT-TEXT NOT = SPACES
+        IF FUNCTION TEST-NUMVAL(WS-AMOUNT-TEXT) NOT = 0
+            MOVE "AMOUNT" TO WS-ERROR
+            PERFORM STOP-WITH-ERROR
+        END-IF
+        COMPUTE WS-AMOUNT = FUNCTION NUMVAL(WS-AMOUNT-TEXT)
+            ON SIZE ERROR
+                MOVE "TOO_LARGE" TO WS-ERROR
+                PERFORM STOP-WITH-ERROR
+        END-COMPUTE
+    END-IF.
+
+*> An empty date is allowed. Any other must be a day that exists.
+CHECK-DATE.
+    IF WS-DATE-TEXT NOT = SPACES
+        MOVE 0 TO WS-DATE-NUMBER
+        IF WS-DATE-TEXT(1:4) IS NUMERIC AND WS-DATE-TEXT(5:1) = "-"
+                AND WS-DATE-TEXT(6:2) IS NUMERIC AND WS-DATE-TEXT(8:1) = "-"
+                AND WS-DATE-TEXT(9:2) IS NUMERIC AND WS-DATE-TEXT(11:) = SPACES
+            MOVE WS-DATE-TEXT(1:4) TO WS-DATE-NUMBER(1:4)
+            MOVE WS-DATE-TEXT(6:2) TO WS-DATE-NUMBER(5:2)
+            MOVE WS-DATE-TEXT(9:2) TO WS-DATE-NUMBER(7:2)
+        END-IF
+        IF FUNCTION TEST-DATE-YYYYMMDD(WS-DATE-NUMBER) NOT = 0
+            MOVE "DATE" TO WS-ERROR
+            PERFORM STOP-WITH-ERROR
+        END-IF
+    END-IF.
+
+STOP-WITH-ERROR.
+    DISPLAY "ERROR|" FUNCTION TRIM(WS-ERROR)
+    MOVE RC-MISMATCH TO RETURN-CODE
+    STOP RUN.
