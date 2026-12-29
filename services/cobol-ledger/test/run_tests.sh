@@ -286,6 +286,32 @@ DOC|1|2016-1-01|INVOICE|1' 'ERROR|DATE' 8
 check_retention 'TODAY|2026-12-31
 DOC|1|2016-01-01|INVOICE|' 'ERROR|AMOUNT' 8
 
+# Open bills: days left and totals per currency.
+check_bills() {
+    local got rc=0
+    got="$(printf '%s\n' "$1" | "$BIN_DIR/open_bills")" || rc=$?
+    [ "$got" = "$2" ] && [ "$rc" -eq "$3" ] || { echo "Open bills: expected RC=$3 and $2, got RC=$rc and $got" >&2; exit 1; }
+}
+check_bills 'TODAY|2026-12-29
+BILL|1|CHF|59.00|2026-12-28
+BILL|2|CHF|100.05|2026-12-29
+BILL|3|EUR|1.00|
+BILL|4|CHF|0.01|2027-03-01' 'DUE|1|-1
+DUE|2|0
+NODATE|3
+DUE|4|62
+TOTAL|CHF|3|159.06|1|59.00
+TOTAL|EUR|1|1.00|0|0.00
+END|4' 0
+check_bills 'TODAY|2026-12-29' 'END|0' 0
+check_bills 'BILL|1|CHF|59.00|2026-12-28' 'ERROR|NO_TODAY' 8
+check_bills 'TODAY|2026-12-29
+BILL|1|CHF|59.00|2026-02-29' 'ERROR|DATE' 8
+check_bills 'TODAY|2026-12-29
+BILL|1|GBP|59.00|' 'ERROR|CURRENCY' 8
+check_bills 'TODAY|2026-12-29
+BILL|1|CHF|x|' 'ERROR|AMOUNT' 8
+
 # Policies: renewals, bills and amounts that cannot be right.
 check_policy() {
     local got rc=0

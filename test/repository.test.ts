@@ -91,6 +91,13 @@ async function runRepositoryContractSuite(repo: VaultRepository): Promise<void> 
     const corrected = await repo.updateDocumentMetadata(asn, { date: '2027-03-31', currency: 'EUR', amountMinor: 1995n });
     assert.deepEqual([corrected?.date, corrected?.currency, corrected?.amountMinor, corrected?.docType], ['2027-03-31', 'EUR', 1995n, 'GOVERNMENT']);
 
+    assert.deepEqual([corrected?.paymentStatus, corrected?.paidOn], [null, null]);
+    await repo.updateDocumentMetadata(asn, { paymentStatus: 'PAID', paidOn: '2027-03-30' });
+    const paid = await repo.updateDocumentMetadata(asn, { docType: 'TAX' });
+    assert.deepEqual([paid?.paymentStatus, paid?.paidOn], ['PAID', '2027-03-30']);
+    const unpaid = await repo.updateDocumentMetadata(asn, { docType: 'GOVERNMENT', paymentStatus: null, paidOn: null });
+    assert.deepEqual([unpaid?.paymentStatus, unpaid?.paidOn], [null, null]);
+
     const match = matchDmsTransactionsWithCobol(docRes.documents, [zkbStmt]);
     await repo.saveLinks(match.links);
     const links = await repo.listLinks();
