@@ -124,7 +124,7 @@ CI also compiles and tests the COBOL programs, runs the storage tests against Po
 - Policy details are read by keyword from German and English documents and have not been tested on real policies. When it is unclear which column an amount belongs to, it stays empty. A kind marked "Not found" can still be insured, for example accidents through an employer.
 - Spending is sorted by the name of who was paid. What the app does not know is listed as "Other". A credit card bill counts as one payment, and refunds count as money in.
 - A change of insurer or double insurance is only a question to you. The app does not cancel anything.
-- The cancel-by date is worked out from the end date and notice period, so check it against your contract. The app does not send reminders.
+- The cancel-by date is worked out from the end date and notice period, so check it against your contract. For health insurance it is filled in: basic insurance (KVG) by the last working day of November, supplementary insurance (VVG) with the usual three months. Only the conditions of your insurer say what applies to the VVG part. The app does not send reminders.
 - The tax export records your own data. It is not tax advice.
 
 ## Next steps
