@@ -22,6 +22,7 @@ build:
 	$(COBC) $(COBOL_FLAGS) -o $(BIN_DIR)/spend_month src/spend_month.cbl
 	$(COBC) $(COBOL_FLAGS) -o $(BIN_DIR)/running_balance src/running_balance.cbl
 	$(COBC) $(COBOL_FLAGS) -o $(BIN_DIR)/running_costs src/running_costs.cbl
+	$(COBC) $(COBOL_FLAGS) -o $(BIN_DIR)/open_bills src/open_bills.cbl
 
 install: build
 	install -m 0755 $(BIN_DIR)/qr_mod10 /usr/local/bin/qr_mod10
@@ -38,6 +39,7 @@ install: build
 	install -m 0755 $(BIN_DIR)/spend_month /usr/local/bin/spend_month
 	install -m 0755 $(BIN_DIR)/running_balance /usr/local/bin/running_balance
 	install -m 0755 $(BIN_DIR)/running_costs /usr/local/bin/running_costs
+	install -m 0755 $(BIN_DIR)/open_bills /usr/local/bin/open_bills
 
 test: build
 	bash test/run_tests.sh

@@ -4,8 +4,10 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { basename, dirname, extname, join, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { type AuditEntry, checkpointOf, parseCheckpoint } from '../audit/audit-log.ts';
+import { listBills } from '../bills/bills.ts';
 import { isBackupDue, isSameDisk, readLastBackup, runBackup } from '../backup/backup.ts';
 import { checkAuditLogWithCobol } from '../cobol/audit-check.ts';
+import { openBillsWithCobol } from '../cobol/bills.ts';
 import { rollupStatementWithCobol } from '../cobol/client.ts';
 import { yearlyPremiumsWithCobol } from '../cobol/insurance.ts';
 import { checkItemsWithCobol, matchDocumentsWithCobol } from '../cobol/policy.ts';
@@ -22,7 +24,7 @@ import { readDocumentText } from '../dms/qr-image-reader.ts';
 import { checkInvoiceDocument } from '../dms/invoice-check.ts';
 import { createScanFolder, UnreadableScan } from '../dms/scan-folder.ts';
 import { foldAscii } from '../dms/classification-rules.ts';
-import { DMS_DOC_TYPES, type DmsDocType, type DmsDocument, type GuessedField } from '../dms/vault.ts';
+import { BILL_STATUSES, type BillStatus, DMS_DOC_TYPES, type DmsDocType, type DmsDocument, type GuessedField } from '../dms/vault.ts';
 import { formatMinor, formatSwissMinor, parseDecimalToMinor } from '../domain/money.ts';
 import { buildTaxYearExport, listExportYears } from '../export/tax-year.ts';
 import { runningCosts } from '../running-costs/overview.ts';
@@ -214,6 +216,14 @@ function parseOptionalDocType(raw: string | undefined): DmsDocType | null {
         return upper as DmsDocType;
     }
     return null;
+}
+
+/** An empty choice leaves the status to the app. */
+function parsePaymentStatus(raw: string | null): BillStatus | null {
+    if (!raw) return null;
+    const status = BILL_STATUSES.find((s) => s === raw);
+    if (!status) throw new Error(`Unknown payment status: ${raw}`);
+    return status;
 }
 
 function normalizeSort(raw: string | null): DocumentSort {
@@ -965,7 +975,10 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
                     currency?: string;
                     amount?: string;
                     tags?: string[] | string;
+                    paymentStatus?: string | null;
                 }>(req);
+                const oldStatus = existing.paymentStatus ?? null;
+                const nextStatus = body.paymentStatus === undefined ? oldStatus : parsePaymentStatus(body.paymentStatus);
                 const nextDate = body.date?.trim() || existing.date;
                 if (!isValidIsoDate(nextDate)) {
                     sendJson(res, 400, { error: `Invalid document date: ${nextDate}` });
@@ -1003,6 +1016,7 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
                     storagePath: newStoragePath,
                     // A detail counts as confirmed once someone has saved it.
                     guessed: existing.guessed?.filter((field) => !(field === 'sender' ? body.correspondent : body.date)?.trim()),
+                    ...(nextStatus !== oldStatus && { paymentStatus: nextStatus, paidOn: nextStatus === 'PAID' ? localDate() : null }),
                 });
                 const changes: Record<string, [unknown, unknown]> = {};
                 if (nextType !== existing.docType) changes.docType = [existing.docType, nextType];
@@ -1012,6 +1026,7 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
                     changes.amount = [`${existing.currency} ${formatMinor(existing.amountMinor)}`, `${nextCurrency} ${formatMinor(nextAmount)}`];
                 }
                 if (nextTags.join() !== existing.tags.join()) changes.tags = [existing.tags, nextTags];
+                if (nextStatus !== oldStatus) changes.payment = [oldStatus, nextStatus];
                 if (Object.keys(changes).length > 0) {
                     await repo.recordAudit({
                         actorType: 'user',
@@ -1137,6 +1152,23 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
                 sendJson(res, 200, {
                     items: items.map(({ amountMinor, yearlyMinor, ...item }) => ({ ...item, amountSwiss: formatSwissMinor(amountMinor), yearlySwiss: formatSwissMinor(yearlyMinor) })),
                     totals: totals.map((t) => ({ currency: t.currency, monthlySwiss: formatSwissMinor(t.monthlyMinor), yearlySwiss: formatSwissMinor(t.yearlyMinor) })),
+                });
+                return;
+            }
+
+            if (method === 'GET' && pathname === '/api/bills') {
+                const today = localDate();
+                const bills = listBills({
+                    documents: await documentsWithText(),
+                    transactions: await repo.listTransactions(),
+                    links: await repo.listLinks(),
+                    today,
+                });
+                const open = bills.filter((b) => b.status === 'OPEN' && !b.old).map((b) => ({ no: b.asn, currency: b.currency, amountMinor: b.amountMinor, dueDate: b.dueDate }));
+                const { daysLeft, totals } = openBillsWithCobol(open, today);
+                sendJson(res, 200, {
+                    bills: bills.map(({ amountMinor, ...bill }) => ({ ...bill, amountSwiss: formatSwissMinor(amountMinor), daysLeft: daysLeft.get(bill.asn) ?? null })),
+                    totals: totals.map((t) => ({ currency: t.currency, bills: t.bills, amountSwiss: formatSwissMinor(t.amountMinor), overdue: t.overdue, overdueSwiss: formatSwissMinor(t.overdueMinor) })),
                 });
                 return;
             }
@@ -1386,6 +1418,7 @@ function serializeDocument(d: DmsDocument) {
         storagePath: d.storagePath,
         excerpt: d.excerpt ?? null,
         guessed: d.guessed ?? [],
+        paymentStatus: d.paymentStatus ?? null,
     };
 }
 

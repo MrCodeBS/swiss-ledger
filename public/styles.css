@@ -1073,6 +1073,21 @@ dialog::backdrop {
     overflow-wrap: anywhere;
 }
 
+.bill-row .sort-select {
+    justify-self: end;
+}
+
+.bill-group {
+    margin-top: 14px;
+    font-size: 0.85rem;
+}
+
+.bill-group summary {
+    padding: 4px 0;
+    font-weight: 600;
+    cursor: pointer;
+}
+
 .cost-source,
 .cost-year {
     color: var(--ink-2);

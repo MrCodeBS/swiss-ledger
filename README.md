@@ -20,6 +20,7 @@ Open the address it prints, usually http://127.0.0.1:3000. The demo uses invente
 
 - **Imports bank statements** in the ISO 20022 `CAMT.053` format (versions 04 and 08) and checks that opening balance, entries and closing balance add up.
 - **Imports Revolut statements** from the Excel or CSV file of the Revolut app, in English or German. Pending and reverted payments are left out, and a gap in the balances is reported.
+- **Reads UBS account statements from the PDF**, for everyone without a CAMT.053 file. The account and its payments are only added if every printed balance adds up. A CAMT.053 file for the same days replaces them.
 - **Takes whole folders.** Drop files or folders anywhere on the page, or take a photo with your phone. Bank statements and documents can be mixed.
 - **Sorts documents.** It detects the category, sender, date, amount and tags of each one. You can correct any result. If the sender or date isn't in the document, it is marked "Please check" until you save it.
 - **Searches the full text** of every document. "Zurich" also finds Zürich, words can be in any order, and "quotes" find an exact phrase. Each result shows the matching line.
@@ -30,6 +31,7 @@ Open the address it prints, usually http://127.0.0.1:3000. The demo uses invente
 - **Checks every uploaded invoice**: IBAN, Swiss company number (UID), QR reference, VAT total, dates and duplicates. Problems, and amounts above 5'000, put the invoice on hold until you approve it, and anything it could not read is listed instead of counted as checked.
 - **Looks up the company in Zefix**, the Swiss commercial register. If the number belongs to a company the invoice doesn't name, the invoice goes on hold.
 - **Shows what you spend**: per month and by type, such as groceries or insurance, compared with the months before. Transfers between your own accounts are left out.
+- **Shows which bills are open**, how much is due and what is overdue. A bill is marked as paid when the payment appears in a bank or credit card statement, and you can set it to open, paid or not needed yourself.
 - **Lists subscriptions and other running costs** per month and year. It finds them in your bank and credit card statements, bills, policies and contracts.
 - **Lists all your banks**: those with uploaded statements, and those that only appear in your documents.
 - **Lists your insurance policies**: what each one covers, up to which amount, what is excluded, the deductible, the premium, the yearly total and the last day to cancel. An uploaded policy is suggested, even if it was filed under another category, and nothing counts until you check and save it.
@@ -53,7 +55,7 @@ flowchart LR
     Vault --> Export
 ```
 
-The TypeScript app runs directly on Node.js without a framework. Fourteen small COBOL programs handle ledger totals, settlement, invoice checks, the document catalog, classification, insurance dates and premiums, matching policies with their renewals and bills, the tax-year totals, spending per month, running costs, running balances, how long to keep a document, and the check of the history. The Docker image includes them. Without a COBOL compiler, the app uses its TypeScript versions instead.
+The TypeScript app runs directly on Node.js without a framework. Fifteen small COBOL programs handle ledger totals, open and overdue bills, settlement, invoice checks, the document catalog, classification, insurance dates and premiums, matching policies with their renewals and bills, the tax-year totals, spending per month, running costs, running balances, how long to keep a document, and the check of the history. The Docker image includes them. Without a COBOL compiler, the app uses its TypeScript versions instead.
 
 ### Design decisions
 
@@ -120,6 +122,8 @@ CI also compiles and tests the COBOL programs, runs the storage tests against Po
 - Classification uses keywords, so unusual letters may land in the wrong category.
 - Currencies are not converted. The dashboard shows francs as the total and other currencies next to it.
 - Revolut files have not been tested with a real export yet. They contain no account number, so there can be one Revolut account per currency. Pockets and currencies other than CHF, EUR and USD are not imported.
+- UBS statements in PDF form were checked with one real English statement. The German one follows the same rules but is untested, and scanned statements are not read. PDFs from other banks are only archived.
+- A bill counts as paid if the full amount went to a company with a matching name. Instalments, and bills paid in cash or through someone else, have to be marked by hand. Bills more than half a year overdue are listed separately, because most of them were paid before the app was used.
 - A transfer between Revolut and another bank is recognised by the amount and the name. If your name is written differently at the two banks, it counts as money in and money out.
 - Bank alert emails can be read from `.eml` files, but there is no live mailbox connection.
 - Policy details are read by keyword from German and English documents and have not been tested on real policies. When it is unclear which column an amount belongs to, it stays empty. A kind marked "Not found" can still be insured, for example accidents through an employer.
@@ -132,7 +136,7 @@ CI also compiles and tests the COBOL programs, runs the storage tests against Po
 
 ## Next steps
 
-- List of open bills and a payment file (pain.001) for e-banking
+- Payment file (pain.001) for e-banking from the open bills
 - Second login step with a code from an authenticator app
 - Separate users
 - Live mailbox import
