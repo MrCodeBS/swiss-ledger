@@ -37,6 +37,12 @@ async function runRepositoryContractSuite(repo: VaultRepository): Promise<void> 
     const revolutAccount = (await repo.listAccounts()).find((a) => a.bankId === 'revolut');
     assert.deepEqual([revolutAccount?.iban, revolutAccount?.closingBalanceMinor, revolutAccount?.balanceAsOf, revolutAccount?.txCount], ['REVOLUT-USD', 9500n, '2026-11-03', 2]);
 
+    // Entries can be taken out again when a better file replaces them.
+    const own = (await repo.listTransactions()).filter((t) => t.bankId === 'revolut');
+    await repo.deleteTransactions('REVOLUT-USD', [own[0].acctSvcrRef]);
+    await repo.deleteTransactions('CH9300762011623852957', [own[1].acctSvcrRef]);
+    assert.deepEqual((await repo.listTransactions()).filter((t) => t.bankId === 'revolut').map((t) => t.acctSvcrRef), [own[1].acctSvcrRef]);
+
     const docs = scanInboxDocuments('fixtures/dms-inbox');
     const docRes = await repo.insertDocuments(docs);
     assert.equal(docRes.insertedCount, 3);
