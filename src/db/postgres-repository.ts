@@ -249,7 +249,7 @@ export class PostgresVaultRepository implements VaultRepository {
                 `INSERT INTO ingestion_jobs (workspace_id, bank_connection_id, source_type, source_name, file_sha256, status, entries_count)
                  VALUES ($1, $2, $6, $3, $4, 'processed', $5)
                  RETURNING id`,
-                [ws, connId, statement.sourceFile, statement.fileSha256, statement.transactions.length, statement.bankId === 'revolut' ? 'bank_csv' : 'camt053_xml'],
+                [ws, connId, statement.sourceFile, statement.fileSha256, statement.transactions.length, statement.sourceType ?? 'camt053_xml'],
             );
             jobId = jobRes.rows[0].id;
         }
@@ -372,6 +372,16 @@ export class PostgresVaultRepository implements VaultRepository {
             remittanceInfo: r.remittance_info,
             sourceFile: 'postgres',
         }));
+    }
+
+    async deleteTransactions(iban: string, refs: readonly string[]): Promise<void> {
+        for (const ref of refs) {
+            await this.getPool().query(
+                `DELETE FROM transactions WHERE workspace_id = $1 AND acct_svcr_ref = $2
+                 AND bank_account_id IN (SELECT id FROM bank_accounts WHERE workspace_id = $1 AND iban = $3)`,
+                [this.wsId(), ref, iban],
+            );
+        }
     }
 
     private async ensureCorrespondent(name: string, iban: string | null): Promise<string> {

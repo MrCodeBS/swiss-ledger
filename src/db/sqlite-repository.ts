@@ -304,7 +304,7 @@ export class SqliteVaultRepository implements VaultRepository {
 
         db.prepare(
             'INSERT INTO ingestion_jobs (source_type, source_name, file_sha256, entries_count) VALUES (?, ?, ?, ?)',
-        ).run(statement.bankId === 'revolut' ? 'bank_csv' : 'camt053_xml', statement.sourceFile, statement.fileSha256, statement.transactions.length);
+        ).run(statement.sourceType ?? 'camt053_xml', statement.sourceFile, statement.fileSha256, statement.transactions.length);
 
         return { duplicate: false, insertedTransactions };
     }
@@ -382,6 +382,15 @@ export class SqliteVaultRepository implements VaultRepository {
             remittanceInfo: r.remittance_info,
             sourceFile: r.source_file,
         }));
+    }
+
+    async deleteTransactions(iban: string, refs: readonly string[]): Promise<void> {
+        const db = this.conn();
+        const deleteTx = db.prepare('DELETE FROM transactions WHERE account_iban = ? AND acct_svcr_ref = ?');
+        const deleteLinks = db.prepare('DELETE FROM document_transaction_links WHERE tx_ref = ?');
+        for (const ref of refs) {
+            if (Number(deleteTx.run(iban, ref).changes) > 0) deleteLinks.run(ref);
+        }
     }
 
     async insertDocuments(docs: readonly DmsDocument[]): Promise<DocumentInsertResult> {

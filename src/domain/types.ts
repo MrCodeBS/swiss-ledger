@@ -44,6 +44,8 @@ export interface ParsedStatement {
     transactions: NormalizedTransaction[];
     sourceFile: string;
     fileSha256: string;
+    /** CAMT.053 unless stated otherwise. */
+    sourceType?: 'bank_csv' | 'document_upload';
 }
 
 export interface LedgerRollupResult {

@@ -12,6 +12,7 @@ import { checkItemsWithCobol, matchDocumentsWithCobol } from '../cobol/policy.ts
 import { checkRetentionWithCobol } from '../cobol/retention.ts';
 import { parseCamt053Xml, readStatementIban } from '../connectors/camt053-parser.ts';
 import { parseRevolut, type RevolutFile } from '../connectors/revolut-parser.ts';
+import { isFromPdf, parseUbsStatement, readUbsHeader } from '../connectors/ubs-pdf-parser.ts';
 import { type CompanyRegister, ZefixRegister } from '../connectors/zefix.ts';
 import { createVaultRepository, rematchAllStoredDocuments, seedRepositoryFromFixtures } from '../db/factory.ts';
 import type { DocumentSort, StoredInvoiceCheck, VaultRepository } from '../db/repository.ts';
@@ -260,6 +261,34 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
         return checkInvoiceDocument(repo, doc, text, companyRegister);
     }
 
+    /** A bank file lists all entries of a day, so those from a PDF for the same day are doubles. */
+    async function dropDoubleEntries(iban: string): Promise<number> {
+        const entries = (await repo.listTransactions()).filter((t) => t.accountIban === iban && t.bookingStatus === 'BOOKED');
+        const fromBank = new Set(entries.filter((t) => !isFromPdf(t)).map((t) => t.bookingDate));
+        const doubles = entries.filter((t) => isFromPdf(t) && fromBank.has(t.bookingDate));
+        await repo.deleteTransactions(iban, doubles.map((t) => t.acctSvcrRef));
+        return doubles.length;
+    }
+
+    /** Adds the account and the payments from a UBS statement in PDF form. Null for other documents. */
+    async function importStatement(doc: DmsDocument, text: string) {
+        const header = readUbsHeader(text);
+        if (!header) return null;
+        const parsed = parseUbsStatement(text, doc.sourceFile, doc.sha256);
+        if (!parsed) return { bankId: 'ubs', iban: header.iban, read: false, isNew: false, insertedTransactions: 0 };
+        const { duplicate, insertedTransactions } = await repo.upsertStatement(parsed, true);
+        const added = insertedTransactions - (await dropDoubleEntries(header.iban));
+        if (!duplicate) {
+            await repo.recordAudit({
+                actorType: 'worker',
+                action: 'upload_statement',
+                entityType: 'bank_statement',
+                metadata: { asn: doc.asn, bankId: 'ubs', iban: header.iban, duplicate, inserted: added },
+            });
+        }
+        return { bankId: 'ubs', iban: header.iban, read: true, isNew: !duplicate, insertedTransactions: added };
+    }
+
     async function storeNow({ rawBytes, filename, text, fields, source }: NewDocument) {
         const sha256 = createHash('sha256').update(rawBytes).digest('hex');
         const classified = classifyAndExtractDocument({
@@ -331,6 +360,7 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
             await repo.saveDocumentText(saved.asn, text);
         }
 
+        const statement = await importStatement(saved, text);
         const check =
             !duplicate
                 ? await checkInvoiceDocument(repo, saved, text, companyRegister, {
@@ -356,7 +386,7 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
                 invoiceReason: check?.reason ?? null,
             },
         });
-        return { saved, duplicate, restored, check };
+        return { saved, duplicate, restored, check, statement };
     }
 
     // One at a time, so a scan and an upload never get the same number, and
@@ -384,6 +414,7 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
                 await repo.saveDocumentText(asn, text);
                 readInsuranceDocs.delete(asn);
                 if (!hadText) updated = await sortAgain(doc, text);
+                if (await importStatement(updated, text)) await rematchAllStoredDocuments(repo);
             }
             await repo.recordAudit({ actorType: 'user', action: 'read_document_again', entityType: 'document', metadata: { asn, correspondent: updated.correspondent, found } });
             return { found, document: updated };
@@ -465,6 +496,36 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
                 : '';
             if (closing) return;
             await repo.saveDocumentText(doc.asn, text);
+        }
+    }
+
+    /** Imports account statements that were archived before the app could read them. */
+    async function importOldStatements(): Promise<void> {
+        const typed = new Map<number, Set<string>>();
+        for (const { action, details } of await repo.listAuditEntries()) {
+            if (action !== 'update_document_metadata') continue;
+            const { asn, changes } = JSON.parse(details) as { asn: number; changes?: Record<string, unknown> };
+            typed.set(asn, new Set([...(typed.get(asn) ?? []), ...Object.keys(changes ?? {})]));
+        }
+        for (const { asn, text } of await documentsWithText()) {
+            const header = readUbsHeader(text);
+            if (!header) continue;
+            await inOrder(async () => {
+                const doc = closing ? null : await repo.getDocumentByAsn(asn);
+                const result = doc && (await importStatement(doc, text));
+                if (!doc || !result?.isNew) return;
+                const fields = typed.get(asn);
+                const date = fields?.has('date') ? doc.date : header.until;
+                const storagePath = buildSortedArchivePath(date, doc.docType, doc.correspondent, asn, doc.storagePath || doc.sourceFile);
+                moveArchiveCopy(doc.storagePath, storagePath);
+                await repo.updateDocumentMetadata(asn, {
+                    date,
+                    storagePath,
+                    ...(!fields?.has('amount') && { amountMinor: 0n, currency: header.currency }),
+                });
+                await repo.removeLinks(asn);
+                await rematchAllStoredDocuments(repo);
+            });
         }
     }
 
@@ -602,6 +663,7 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
                 // In the background: many scans can take minutes.
                 void readMissingTexts()
                     .then(markOldGuesses)
+                    .then(importOldStatements)
                     .catch((err) => {
                         if (!closing) console.warn('Some older documents were not read completely:', err);
                     });
@@ -1005,6 +1067,7 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
                 const parsed = revolut?.statement ?? parseCamt053Xml(xml, bankId, storedPath);
                 const balanced = rollupStatementWithCobol(parsed).balanced && !revolut?.brokenOn;
                 const upsert = await repo.upsertStatement(parsed, balanced);
+                await dropDoubleEntries(parsed.accountIban);
                 await rematchAllStoredDocuments(repo);
                 await repo.recordAudit({
                     actorType: 'user',
@@ -1038,7 +1101,7 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
                     return;
                 }
                 const text = await readDocumentText(rawBytes, safeName);
-                const { saved, duplicate, restored, check } = await storeDocument({
+                const { saved, duplicate, restored, check, statement } = await storeDocument({
                     rawBytes,
                     filename: safeName,
                     text,
@@ -1051,6 +1114,7 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
                     restored,
                     document: { ...serializeDocument(saved), noText: !text.trim() },
                     invoiceCheck: check ? serializeCheck(check) : null,
+                    statement: statement && { bankId: statement.bankId, iban: statement.iban, read: statement.read, insertedTransactions: statement.insertedTransactions },
                     autoSorted: {
                         category: saved.docType,
                         correspondent: saved.correspondent,

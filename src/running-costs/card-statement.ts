@@ -1,3 +1,4 @@
+import { readUbsHeader } from '../connectors/ubs-pdf-parser.ts';
 import { isValidIsoDate } from '../dms/classifier.ts';
 import type { Currency } from '../domain/types.ts';
 
@@ -41,7 +42,8 @@ function entryLines(text: string): string[] {
 
 /** What was paid with the card on one statement. Payments to the card company and refunds are left out. */
 export function cardCharges(text: string): CardCharge[] {
-    if (!CARD_STATEMENT.test(text)) return [];
+    // An account statement lists card numbers too, but its entries are already in the account.
+    if (!CARD_STATEMENT.test(text) || readUbsHeader(text)) return [];
     const charges: CardCharge[] = [];
     for (const entry of entryLines(text)) {
         const [, day, month, year] = STARTS_WITH_DATE.exec(entry)!;

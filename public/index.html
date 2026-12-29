@@ -839,6 +839,9 @@
             if (data.duplicate) return `already archived (${asn})`;
             if (data.document.noText) return `no text found, so please fill in the details yourself (${asn})`;
             const check = data.invoiceCheck;
+            const { statement } = data;
+            if (statement?.read) return `${statementResult(statement)} · ${asn}`;
+            if (statement) return `${BANK_LABELS[statement.bankId]} statement saved, but its payments could not be read safely. Upload the CAMT.053 file from e-banking for them (${asn})`;
             const verdict = check
                 ? ` · Invoice check: ${check.decision === 'PAY' ? 'approved' : `on hold (${REASON_LABELS[check.reason] || check.reason})`}`
                 : '';

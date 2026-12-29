@@ -95,6 +95,8 @@ export interface VaultRepository {
     upsertStatement(statement: ParsedStatement, balanced: boolean): Promise<StatementUpsertResult>;
     listAccounts(): Promise<StoredAccount[]>;
     listTransactions(): Promise<NormalizedTransaction[]>;
+    /** Takes entries out of an account, together with their links to documents. */
+    deleteTransactions(iban: string, refs: readonly string[]): Promise<void>;
     insertDocuments(docs: readonly DmsDocument[]): Promise<DocumentInsertResult>;
     searchDocuments(query: string, options?: DocumentSearchOptions): Promise<DocumentSearchResult>;
     getDocumentByAsn(asn: number): Promise<DmsDocument | null>;

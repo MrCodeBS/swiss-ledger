@@ -236,6 +236,7 @@ function toStatement(rows: Row[], currency: Currency, file: Buffer, sourceFile: 
             transactions,
             sourceFile,
             fileSha256,
+            sourceType: 'bank_csv',
         },
         brokenOn: firstBreak === null ? null : rows[firstBreak - 1].completed.slice(0, 10),
     };
