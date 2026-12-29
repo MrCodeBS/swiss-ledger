@@ -138,7 +138,7 @@ function amountToMinor(raw: string): bigint {
     return BigInt(whole) * 100n + BigInt(cents ? cents[1] : '0');
 }
 
-function moneyIn(text: string): Array<Money & { index: number }> {
+export function moneyIn(text: string): Array<Money & { index: number }> {
     const found = [
         ...Array.from(text.matchAll(PREFIXED_AMOUNT), (m) => ({ ccy: m[1], raw: m[2], index: m.index })),
         ...Array.from(text.matchAll(SUFFIXED_AMOUNT), (m) => ({ ccy: m[2], raw: m[1], index: m.index })),

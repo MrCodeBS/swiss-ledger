@@ -58,9 +58,18 @@ function revolutTransfers(transactions: readonly NormalizedTransaction[]): Set<N
     return found;
 }
 
-export function spendingByMonth(transactions: readonly NormalizedTransaction[], ownIbans: readonly string[]): SpendingMonth[] {
+/** Entries between own accounts. */
+export function ownTransfers(transactions: readonly NormalizedTransaction[], ownIbans: readonly string[]): Set<NormalizedTransaction> {
     const own = new Set(ownIbans.map(plainIban));
-    const viaRevolut = ownIbans.some(isRevolutAccount) ? revolutTransfers(transactions) : new Set();
+    const found = ownIbans.some(isRevolutAccount) ? revolutTransfers(transactions) : new Set<NormalizedTransaction>();
+    for (const tx of transactions) {
+        if (tx.counterpartyIban && (own.has(plainIban(tx.counterpartyIban)) || isRevolutAccount(tx.counterpartyIban))) found.add(tx);
+    }
+    return found;
+}
+
+export function spendingByMonth(transactions: readonly NormalizedTransaction[], ownIbans: readonly string[]): SpendingMonth[] {
+    const between = ownTransfers(transactions, ownIbans);
     const transfers = new Map<string, number>();
     const payments = new Map<string, Payment[]>();
     const entries = [];
@@ -68,7 +77,7 @@ export function spendingByMonth(transactions: readonly NormalizedTransaction[], 
         if (tx.bookingStatus !== 'BOOKED') continue;
         const month = tx.bookingDate.slice(0, 7);
         const key = `${tx.currency}|${month}`;
-        if (viaRevolut.has(tx) || (tx.counterpartyIban && (own.has(plainIban(tx.counterpartyIban)) || isRevolutAccount(tx.counterpartyIban)))) {
+        if (between.has(tx)) {
             transfers.set(key, (transfers.get(key) ?? 0) + 1);
             continue;
         }
