@@ -254,7 +254,8 @@ export class SqliteVaultRepository implements VaultRepository {
                bank_id = excluded.bank_id,
                closing_balance_minor = excluded.closing_balance_minor,
                balance_as_of = excluded.balance_as_of,
-               balanced = excluded.balanced`,
+               balanced = excluded.balanced
+             WHERE bank_accounts.balance_as_of IS NULL OR excluded.balance_as_of >= bank_accounts.balance_as_of`,
         ).run(
             statement.bankId,
             statement.accountIban,
@@ -303,7 +304,7 @@ export class SqliteVaultRepository implements VaultRepository {
 
         db.prepare(
             'INSERT INTO ingestion_jobs (source_type, source_name, file_sha256, entries_count) VALUES (?, ?, ?, ?)',
-        ).run('camt053_xml', statement.sourceFile, statement.fileSha256, statement.transactions.length);
+        ).run(statement.bankId === 'revolut' ? 'bank_csv' : 'camt053_xml', statement.sourceFile, statement.fileSha256, statement.transactions.length);
 
         return { duplicate: false, insertedTransactions };
     }

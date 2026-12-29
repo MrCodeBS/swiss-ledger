@@ -1,4 +1,5 @@
 import { monthTotalsWithCobol } from '../cobol/spending.ts';
+import { isRevolutAccount } from '../connectors/revolut-parser.ts';
 import type { NormalizedTransaction } from '../domain/types.ts';
 import { type SpendingCategory, spendingCategory } from './categories.ts';
 import type { CategoryTotal, MonthTotal } from './totals.ts';
@@ -20,8 +21,46 @@ export interface SpendingMonth extends Omit<MonthTotal, 'categories'> {
 
 const plainIban = (iban: string) => iban.replace(/\s/g, '').toUpperCase();
 
+const MAX_TRANSFER_DAYS = 5;
+const NAMES_REVOLUT = /^revolut\b/i;
+
+/** "MUSTER HANS" and "Hans Muster" are the same person. */
+const nameKey = (name: string) => name.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().split(/[^\p{L}\d]+/u).filter(Boolean).sort().join(' ');
+const daysBetween = (a: string, b: string) => Math.abs(Date.parse(a) - Date.parse(b)) / 86_400_000;
+const partner = (tx: NormalizedTransaction) => tx.counterpartyName ?? tx.remittanceInfo ?? '';
+
+/**
+ * Revolut names the sender but no account number. An entry there and one at
+ * another bank belong together if the amount fits and both name the same
+ * person, or the other bank names Revolut.
+ */
+function revolutTransfers(transactions: readonly NormalizedTransaction[]): Set<NormalizedTransaction> {
+    const found = new Set<NormalizedTransaction>();
+    const elsewhere = new Map<string, NormalizedTransaction[]>();
+    const key = (tx: NormalizedTransaction, direction: string) => `${tx.currency}|${tx.amountMinor}|${direction}`;
+    const booked = transactions.filter((tx) => tx.bookingStatus === 'BOOKED');
+    for (const tx of booked) {
+        if (tx.bankId === 'revolut') continue;
+        elsewhere.set(key(tx, tx.creditDebit), [...(elsewhere.get(key(tx, tx.creditDebit)) ?? []), tx]);
+        if (NAMES_REVOLUT.test(partner(tx))) found.add(tx);
+    }
+    const used = new Set<NormalizedTransaction>();
+    for (const tx of booked) {
+        if (tx.bankId !== 'revolut' || tx.counterpartyIban || !tx.counterpartyName) continue;
+        const other = (elsewhere.get(key(tx, tx.creditDebit === 'CRDT' ? 'DBIT' : 'CRDT')) ?? []).find(
+            (o) => !used.has(o) && daysBetween(o.bookingDate, tx.bookingDate) <= MAX_TRANSFER_DAYS
+                && (NAMES_REVOLUT.test(partner(o)) || nameKey(partner(o)) === nameKey(partner(tx))),
+        );
+        if (!other) continue;
+        used.add(other);
+        found.add(other).add(tx);
+    }
+    return found;
+}
+
 export function spendingByMonth(transactions: readonly NormalizedTransaction[], ownIbans: readonly string[]): SpendingMonth[] {
     const own = new Set(ownIbans.map(plainIban));
+    const viaRevolut = ownIbans.some(isRevolutAccount) ? revolutTransfers(transactions) : new Set();
     const transfers = new Map<string, number>();
     const payments = new Map<string, Payment[]>();
     const entries = [];
@@ -29,7 +68,7 @@ export function spendingByMonth(transactions: readonly NormalizedTransaction[], 
         if (tx.bookingStatus !== 'BOOKED') continue;
         const month = tx.bookingDate.slice(0, 7);
         const key = `${tx.currency}|${month}`;
-        if (tx.counterpartyIban && own.has(plainIban(tx.counterpartyIban))) {
+        if (viaRevolut.has(tx) || (tx.counterpartyIban && (own.has(plainIban(tx.counterpartyIban)) || isRevolutAccount(tx.counterpartyIban)))) {
             transfers.set(key, (transfers.get(key) ?? 0) + 1);
             continue;
         }

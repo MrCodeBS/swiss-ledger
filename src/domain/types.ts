@@ -1,4 +1,4 @@
-export type BankId = 'zkb' | 'ubs' | 'postfinance' | 'raiffeisen' | 'valiant';
+export type BankId = 'zkb' | 'ubs' | 'postfinance' | 'raiffeisen' | 'valiant' | 'revolut';
 
 export type Currency = 'CHF' | 'EUR' | 'USD';
 

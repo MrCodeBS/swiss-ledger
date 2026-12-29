@@ -20,6 +20,7 @@ build:
 	$(COBC) $(COBOL_FLAGS) -o $(BIN_DIR)/retention_check src/retention_check.cbl
 	$(COBC) $(COBOL_FLAGS) -o $(BIN_DIR)/policy_check src/policy_check.cbl
 	$(COBC) $(COBOL_FLAGS) -o $(BIN_DIR)/spend_month src/spend_month.cbl
+	$(COBC) $(COBOL_FLAGS) -o $(BIN_DIR)/running_balance src/running_balance.cbl
 
 install: build
 	install -m 0755 $(BIN_DIR)/qr_mod10 /usr/local/bin/qr_mod10
@@ -34,6 +35,7 @@ install: build
 	install -m 0755 $(BIN_DIR)/retention_check /usr/local/bin/retention_check
 	install -m 0755 $(BIN_DIR)/policy_check /usr/local/bin/policy_check
 	install -m 0755 $(BIN_DIR)/spend_month /usr/local/bin/spend_month
+	install -m 0755 $(BIN_DIR)/running_balance /usr/local/bin/running_balance
 
 test: build
 	bash test/run_tests.sh
