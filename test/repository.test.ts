@@ -124,6 +124,7 @@ async function runRepositoryContractSuite(repo: VaultRepository): Promise<void> 
         docAsn: 1,
         kind: 'HOUSEHOLD',
         insurer: 'Zürich Muster AG',
+        person: 'Zoë Muster',
         policyNumber: 'HR 1',
         coverage: 'Hausrat\nGlas',
         currency: 'CHF',
@@ -138,7 +139,7 @@ async function runRepositoryContractSuite(repo: VaultRepository): Promise<void> 
         ],
     };
     const empty: InsurancePolicy = {
-        id: '00000000-2222-4333-8444-555555555555', docAsn: null, kind: 'OTHER', insurer: 'A', policyNumber: null, coverage: null,
+        id: '00000000-2222-4333-8444-555555555555', docAsn: null, kind: 'OTHER', insurer: 'A', person: null, policyNumber: null, coverage: null,
         currency: 'EUR', deductibleMinor: null, premiumMinor: null, premiumPeriod: null, endDate: null, cancelBy: null, items: [],
     };
     await repo.savePolicy(empty);

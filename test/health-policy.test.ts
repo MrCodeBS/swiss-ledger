@@ -7,7 +7,8 @@ import test from 'node:test';
 import { classifyAndExtractDocument } from '../src/dms/classifier.ts';
 import { parsePolicyForm } from '../src/insurance/policy.ts';
 import { documentRole, readPolicies, readPolicy } from '../src/insurance/policy-reader.ts';
-import { findOverlaps, insuranceOverview } from '../src/insurance/overview.ts';
+import { healthItem, healthParts } from '../src/insurance/health-parts.ts';
+import { findOverlaps, groupByPerson, insuranceOverview } from '../src/insurance/overview.ts';
 import { renewPolicy } from '../src/insurance/renewals.ts';
 import { createSinghGlobalServer } from '../src/web/server.ts';
 
@@ -47,6 +48,7 @@ test('reads a health policy with a list of premiums', () => {
     assert.equal(documentRole(POLICY), 'POLICY');
     assert.deepEqual(readPolicy(POLICY), {
         kind: 'HEALTH',
+        person: null,
         policyNumber: '11-222-333-444',
         coverage: [
             'Valid from 2027-01-01',
@@ -106,6 +108,7 @@ test('reads a policy with only supplementary health insurance', () => {
     const item = (name: string) => ({ name, covered: true, limitMinor: null, deductibleMinor: null });
     assert.deepEqual(readPolicy(SUPPLEMENT), {
         kind: 'HEALTH',
+        person: 'Hans Muster',
         policyNumber: '1234567',
         coverage: [
             'Valid from 2027-01-01',
@@ -209,7 +212,7 @@ test('reads one policy for each person of a family', () => {
         ['11.11111-1.002', 'HEALTH', 30000n],
         ['11.11111-1.003', 'HEALTH', 250000n],
     ]);
-    assert.deepEqual(read.map((p) => p.coverage?.split('\n')[0]), ['Insured: Anna Muster', 'Insured: Beat Muster', 'Insured: Cora Muster']);
+    assert.deepEqual(read.map((p) => p.person), ['Anna Muster', 'Beat Muster', 'Cora Muster']);
     assert.deepEqual(readPolicies(POLICY), [readPolicy(POLICY)]);
 });
 
@@ -222,6 +225,86 @@ test('two people with the same kind of insurance are not insured twice', () => {
     assert.equal(twice(anna, policy('b', '', '2')), true, 'nobody knows who it is for');
     assert.equal(twice(anna, policy('b', '', '1')), false, 'one document holds the policies of a family');
     assert.deepEqual(findOverlaps(anna, [policy('b', 'Beat Muster', '2')], '2026-06-01'), []);
+});
+
+test('tells which type of supplementary insurance a policy holds', () => {
+    const typeOf = (name: string, coverage = '') => {
+        const found = healthItem({ name, covered: true, limitMinor: null, deductibleMinor: null }, coverage);
+        return [found.law, found.type, found.ward].filter(Boolean).join(' ');
+    };
+    assert.equal(typeOf('beispielo plus (VVG): Spitalzusatzversicherung für Nichtrauchende', 'beispielo plus (VVG): flexible Abteilung Akutspitäler'), 'VVG HOSPITAL FLEXIBLE');
+    assert.equal(typeOf('Spitalversicherung halbprivat'), 'VVG HOSPITAL SEMI_PRIVATE');
+    assert.equal(typeOf('Spitalzusatz Privat (VVG)'), 'VVG HOSPITAL PRIVATE');
+    assert.equal(typeOf('Spital allgemeine Abteilung ganze Schweiz'), 'VVG HOSPITAL GENERAL');
+    assert.equal(typeOf('tagessatz (VVG): Spitaltaggeld CHF 100.- pro Tag'), 'VVG DAILY_ALLOWANCE');
+    assert.equal(typeOf('Zahnpflegeversicherung'), 'VVG DENTAL');
+    assert.equal(typeOf('Ambulante Zusatzversicherung'), 'VVG OUTPATIENT');
+    assert.equal(typeOf('Komplementärmedizin'), 'VVG ALTERNATIVE');
+    assert.equal(typeOf('beispielo (VVG)', 'beispielo (VVG): alternative Heilmethoden'), 'VVG ALTERNATIVE');
+    assert.equal(typeOf('Hausarztversicherung Muster (KVG)'), 'KVG');
+    assert.equal(typeOf('Basic health insurance'), 'KVG');
+    assert.equal(typeOf('unbekanntes Produkt (VVG)'), 'VVG');
+    assert.equal(typeOf('Brillen'), '');
+
+    const stored = (text: string) => parsePolicyForm('x', { insurer: 'Muster', kind: 'HEALTH', coverage: readPolicies(text)[0].coverage, items: readPolicies(text)[0].items.map((i) => ({ name: i.name, covered: i.covered })) });
+    assert.deepEqual(healthParts(stored(SUPPLEMENT)), { basic: false, supplementary: true, types: ['HOSPITAL', 'DAILY_ALLOWANCE'] });
+    assert.deepEqual(healthParts(stored(FAMILY)), { basic: true, supplementary: false, types: [] });
+    assert.deepEqual(healthParts(stored(POLICY)), { basic: true, supplementary: true, types: ['DENTAL'] });
+});
+
+test('basic and supplementary insurance complete each other', () => {
+    const policy = (id: string, ...names: string[]) => parsePolicyForm(id, { insurer: id, kind: 'HEALTH', items: names.map((name) => ({ name })) });
+    const twice = (...policies: Array<ReturnType<typeof policy>>) => insuranceOverview(policies, '2026-06-01').find((o) => o.kind === 'HEALTH')?.insuredTwice;
+    const basic = policy('basic', 'Grundversicherung (KVG)');
+    const hospital = policy('hospital', 'Spitalzusatz (VVG)');
+    assert.equal(twice(basic, hospital), false);
+    assert.deepEqual(findOverlaps(hospital, [basic], '2026-06-01'), []);
+    assert.equal(twice(hospital, policy('dental', 'Zahnversicherung (VVG)')), false);
+    assert.equal(twice(hospital, policy('other', 'Spitalversicherung halbprivat (VVG)')), true);
+    assert.equal(twice(basic, policy('other', 'Hausarztmodell (KVG)')), true);
+    assert.equal(twice(hospital, policy('other', 'etwas (VVG)')), true, 'an unknown type may be the same');
+    assert.equal(twice(basic, policy('other')), true, 'nobody knows what it covers');
+});
+
+test('policies are grouped by person however the name is written', () => {
+    const policy = (id: string, person: string, coverage = '') => parsePolicyForm(id, { insurer: 'Muster', person, coverage });
+    const groups = groupByPerson([
+        policy('1', ''), policy('2', 'Hans Muster'), policy('3', 'Anna Muster'), policy('4', 'MUSTER Hans'), policy('5', '', 'Insured: Anna Muster'), policy('6', 'Herr Hans Muster'),
+    ]);
+    assert.deepEqual(groups.map((g) => [g.person, g.policies.map((p) => p.id).join('')]), [['Anna Muster', '35'], ['Hans Muster', '246'], [null, '1']]);
+    // The note from an older version moves to the new field.
+    const saved = policy('7', 'Anna Muster', 'Insured: Anna Muster\nValid from 2026-01-01');
+    assert.deepEqual([saved.person, saved.coverage], ['Anna Muster', 'Valid from 2026-01-01']);
+    assert.equal(renewPolicy(saved, { ...saved, person: null }).person, 'Anna Muster');
+});
+
+test('a supplementary policy is no change of insurer', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'health-policy-'));
+    const server = createSinghGlobalServer({ sqlitePath: join(dir, 'x.sqlite'), vaultDir: join(dir, 'vault'), seedFixtures: false });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api`;
+    const post = async (path: string, body: unknown) => (await fetch(`${base}${path}`, { method: 'POST', body: JSON.stringify(body) })).json();
+    try {
+        await post('/insurance', { insurer: 'Andere Kasse', kind: 'HEALTH', person: 'Anna Muster', items: [{ name: 'Grundversicherung (KVG)' }], premium: '300', premiumPeriod: 'MONTH' });
+        await post('/upload/document', { filename: 'zusatz.txt', docType: 'INSURANCE', contentBase64: Buffer.from(SUPPLEMENT).toString('base64') });
+        const read = async () => (await (await fetch(`${base}/insurance`)).json()) as {
+            suggestions: Array<{ result: string; person: string; overlaps: unknown[]; policy: { items: Array<{ law: string; type: string; ward: string | null }> } }>;
+            policies: Array<{ person: string; health: { basic: boolean; supplementary: boolean } }>;
+            people: Array<{ person: string | null; policies: string[]; yearly: Array<{ amountSwiss: string }> }>;
+        };
+        const { suggestions: [found] } = await read();
+        assert.deepEqual([found.result, found.person, found.overlaps], ['NEW', 'Hans Muster', []]);
+        assert.deepEqual(found.policy.items.map((i) => [i.law, i.type, i.ward]), [['VVG', 'HOSPITAL', 'FLEXIBLE'], ['VVG', 'DAILY_ALLOWANCE', null]]);
+
+        await post('/insurance', { insurer: 'Muster', kind: 'HEALTH', person: 'Hans Muster', premium: '45.50', premiumPeriod: 'MONTH' });
+        const { people, policies } = await read();
+        assert.deepEqual(people.map((p) => [p.person, p.policies.length, p.yearly[0].amountSwiss]), [['Anna Muster', 1, "3'600.00"], ['Hans Muster', 1, '546.00']]);
+        assert.deepEqual(policies.find((p) => p.person === 'Anna Muster')?.health, { basic: true, supplementary: false, types: [] });
+    } finally {
+        server.closeAllConnections();
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+        rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
 });
 
 test('offers the policies of a family one after the other', async () => {
