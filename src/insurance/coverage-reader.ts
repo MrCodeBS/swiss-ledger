@@ -10,6 +10,8 @@ export interface PrintedCoverage {
     items: PrintedItem[];
     /** Lines that became items or are table headings. */
     usedLines: Set<number>;
+    /** What is paid in percent, such as "Zahnpflegeversicherung: 75 % der Kosten". */
+    shares: string[];
 }
 
 type Column = 'LIMIT' | 'DEDUCTIBLE' | 'PREMIUM';
@@ -52,6 +54,8 @@ const TERMS_VERSION = /\s*\((?:AVB|ZVB|Ausgabe)[^)]*\)/i;
 const AT_MOST = new RegExp(String.raw`^(?:höchstens|maximal|max\.)\s+(${CURRENCY}\s*(?:${DIGITS})(?:${CENTS})?)\s+(?:pro|je)\s+(?:kalender)?jahr\b`, 'i');
 /** Whoever is insured through an employer leaves accidents out of the health insurance. */
 const NO_ACCIDENT = /prämienanteil unfall\b.*\babgezogen/i;
+const SHARE = /^(\d{1,3})\s?%\s+(?:der|des|vom|von|of)\s.{3,100}$/i;
+const YEARLY_DEDUCTIBLE = /^(?:jahres)?franchise\b/i;
 const BULLET = /^[-–•*·▪]\s*/;
 
 const MAX_ITEMS = 40;
@@ -154,6 +158,7 @@ function premiumListName(line: string): string | null {
 export function readCoverage(lines: readonly string[]): PrintedCoverage {
     const items: PrintedItem[] = [];
     const usedLines = new Set<number>();
+    const shares: string[] = [];
     const add = (i: number, item: PrintedItem) => {
         usedLines.add(i);
         const known = items.some((o) => o.covered === item.covered && o.name.toLowerCase() === item.name.toLowerCase());
@@ -211,6 +216,15 @@ export function readCoverage(lines: readonly string[]): PrintedCoverage {
                 const { minor, currency } = toCell(limit[1]);
                 Object.assign(listed, { limitMinor: minor, currency });
                 usedLines.add(i);
+            } else if (listed && SHARE.test(line)) {
+                shares.push(`${listed.name}: ${line.replace(/\s*%/, ' %').replace(/\s+/g, ' ').replace(/[\s,;.]+$/, '')}`);
+                usedLines.add(i);
+            } else if (listed && listed.deductibleMinor === null && YEARLY_DEDUCTIBLE.test(line)) {
+                const amounts = line.match(MONEY) ?? [];
+                if (amounts.length === 1) {
+                    const { minor, currency } = toCell(amounts[0]);
+                    Object.assign(listed, { deductibleMinor: minor, currency });
+                }
             }
             continue;
         }
@@ -231,5 +245,5 @@ export function readCoverage(lines: readonly string[]): PrintedCoverage {
         const single = readSingleLine(line);
         if (single) add(i, single);
     }
-    return { items, usedLines };
+    return { items, usedLines, shares };
 }

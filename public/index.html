@@ -228,12 +228,9 @@
                         <thead>
                             <tr>
                                 <th scope="col">Insurer</th>
-                                <th scope="col">Type</th>
                                 <th scope="col">Covers</th>
-                                <th scope="col" class="num">Deductible</th>
                                 <th scope="col" class="num">Premium</th>
                                 <th scope="col">Cancel by</th>
-                                <th scope="col">Document</th>
                                 <th scope="col" class="edit-cell">Action</th>
                             </tr>
                         </thead>
@@ -470,7 +467,7 @@
                 </fieldset>
                 <div class="field">
                     <label for="policy-coverage">Notes</label>
-                    <textarea id="policy-coverage" name="coverage" rows="2" maxlength="500"></textarea>
+                    <textarea id="policy-coverage" name="coverage" rows="9" maxlength="500"></textarea>
                 </div>
                 <div class="field-row">
                     <div class="field">
@@ -1440,7 +1437,10 @@
                 p.append(el('strong', '', 'Not insured: '), excluded.join(', '));
                 box.appendChild(p);
             }
-            if (policy.coverage) box.appendChild(el('p', 'cover-notes', policy.coverage));
+            if (policy.coverage) {
+                const notes = box.appendChild(document.createElement('details'));
+                notes.append(el('summary', '', 'Notes'), el('p', 'cover-notes', policy.coverage));
+            }
             if (!box.hasChildNodes()) box.textContent = '—';
             return box;
         }
@@ -1570,20 +1570,19 @@
                 const tr = document.createElement('tr');
                 const insurerTh = el('th', 'check-note', policy.insurer);
                 insurerTh.scope = 'row';
+                insurerTh.appendChild(el('small', '', POLICY_KIND_LABELS[policy.kind]));
                 if (policy.policyNumber) insurerTh.appendChild(el('small', 'mono', policy.policyNumber));
                 tr.appendChild(insurerTh);
-                tr.appendChild(el('td', '', POLICY_KIND_LABELS[policy.kind], 'Type'));
                 tr.appendChild(el('td', '', undefined, 'Covers')).appendChild(coverageList(policy));
-                tr.appendChild(el('td', 'num', policy.deductibleSwiss ? `${policy.currency} ${policy.deductibleSwiss}` : '—', 'Deductible'));
                 const premiumTd = el('td', 'num', undefined, 'Premium');
                 const premium = el('div', 'check-note', policy.premiumSwiss ? `${policy.currency} ${policy.premiumSwiss}` : '—');
                 if (policy.premiumPeriod) premium.appendChild(el('small', '', PERIOD_LABELS[policy.premiumPeriod]));
+                if (policy.deductibleSwiss) premium.append(el('small', '', 'deductible'), el('small', '', `${policy.currency} ${policy.deductibleSwiss}`));
                 premiumTd.appendChild(premium);
                 tr.appendChild(premiumTd);
                 tr.appendChild(el('td', '', undefined, 'Cancel by')).appendChild(cancelByNote(policy));
                 const docs = [policy.docAsn, ...policy.otherDocs].filter(Boolean);
-                const docTd = tr.appendChild(el('td', 'mono', docs.length > 0 ? undefined : '—', 'Document'));
-                if (docs.length > 0) docTd.appendChild(el('div', 'doc-links')).append(...docs.map(documentLink));
+                if (docs.length > 0) insurerTh.appendChild(el('div', 'doc-links mono')).append(...docs.map(documentLink));
                 const editBtn = el('button', 'btn btn-sm', 'Edit');
                 editBtn.type = 'button';
                 editBtn.setAttribute('aria-label', `Edit ${policy.insurer}, ${POLICY_KIND_LABELS[policy.kind]}`);

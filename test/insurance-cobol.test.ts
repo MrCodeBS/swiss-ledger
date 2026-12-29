@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
-import { lastDayOfNoticeWithCobol, yearlyPremiumsWithCobol } from '../src/cobol/insurance.ts';
-import { type InsurancePolicy, lastDayOfNotice, parsePolicyForm, yearlyPremiums } from '../src/insurance/policy.ts';
+import { lastDayOfNoticeWithCobol, lastWorkdayOfNoticeWithCobol, yearlyPremiumsWithCobol } from '../src/cobol/insurance.ts';
+import { type InsurancePolicy, lastDayOfNotice, lastWorkdayOfNotice, parsePolicyForm, yearlyPremiums } from '../src/insurance/policy.ts';
 
 const binDir = process.env.COBOL_BIN_DIR;
 const compiled = Boolean(binDir) && existsSync(join(binDir ?? '', 'insurance_calc'));
@@ -27,11 +27,18 @@ test('amounts too large for the COBOL fields still add up', () => {
     assert.deepEqual(result, { totals: [{ currency: 'CHF', amountMinor: 13199999999998788n }], engine: 'ts-fallback' });
 });
 
+test('a deadline at the weekend moves to the Friday before', () => {
+    assert.equal(lastWorkdayOfNoticeWithCobol('2027-12-31', 1).cancelBy, '2027-11-30');
+    assert.equal(lastWorkdayOfNoticeWithCobol('2030-12-31', 1).cancelBy, '2030-11-29');
+    assert.equal(lastWorkdayOfNoticeWithCobol('2029-12-31', 3).cancelBy, '2029-09-28');
+});
+
 test('COBOL and TypeScript agree', { skip: !compiled && 'insurance_calc is not compiled' }, () => {
     for (let day = Date.UTC(2027, 0, 1); day <= Date.UTC(2028, 11, 31); day += 9 * 86_400_000) {
         const end = new Date(day).toISOString().slice(0, 10);
         for (const months of [1, 3, 6, 12]) {
             assert.deepEqual(lastDayOfNoticeWithCobol(end, months), { cancelBy: lastDayOfNotice(end, months), engine: 'gnucobol' }, `${end} ${months}`);
+            assert.deepEqual(lastWorkdayOfNoticeWithCobol(end, months), { cancelBy: lastWorkdayOfNotice(end, months), engine: 'gnucobol' }, `${end} ${months}`);
         }
     }
     const policies = [policy('0.05', 'MONTH', 'USD'), policy('1234567.89', 'QUARTER', 'EUR'), policy('0', 'YEAR')];

@@ -2,6 +2,7 @@ import { amountOnLine, findDate } from '../dms/classifier.ts';
 import { lastDayOfNoticeWithCobol } from '../cobol/insurance.ts';
 import type { Currency } from '../domain/types.ts';
 import { PREMIUM_HEAD, readCoverage } from './coverage-reader.ts';
+import { healthDeadlines, readNotes } from './notes.ts';
 import type { InsurancePolicy, PolicyKind, PremiumPeriod } from './policy.ts';
 
 /** Values found in a policy document. Anything unclear stays null for the user to fill in. */
@@ -180,7 +181,11 @@ export function readPolicy(text: string): PolicySuggestion {
     const endDate = firstValue(END, endDateIn);
     const months = firstValue(NOTICE, noticeMonths);
     const printedCancelBy = firstValue(CANCEL_BY, endDateIn);
-    const cancelBy = printedCancelBy ?? (endDate && months ? lastDayOfNoticeWithCobol(endDate, months).cancelBy : null);
+    const kind = detectKind(clean, lines);
+    const written = printedCancelBy ?? (endDate && months ? lastDayOfNoticeWithCobol(endDate, months).cancelBy : null);
+    const deadlines = kind === 'HEALTH' && !written ? healthDeadlines(lines, endDate) : null;
+    // One policy can hold both parts. The earlier date is in time for either.
+    const cancelBy = written ?? [deadlines?.basic, deadlines?.supplementary].filter((d) => typeof d === 'string').sort()[0] ?? null;
 
     const printed = readCoverage(lines);
     const currency = premium?.currency ?? deductible?.currency ?? printed.items.find((i) => i.currency)?.currency ?? 'CHF';
@@ -188,10 +193,12 @@ export function readPolicy(text: string): PolicySuggestion {
         printedIn === null || printedIn === currency ? item : { ...item, limitMinor: null, deductibleMinor: null },
     );
     // What could not be read as a line stays available as text.
-    const coverage = lines.filter((l, i) => COVERED.test(l) && !printed.usedLines.has(i)).slice(0, 6).join('\n').slice(0, MAX_COVERAGE_CHARS);
+    const unread = lines.filter((l, i) => COVERED.test(l) && !printed.usedLines.has(i)).slice(0, 6);
+    const notes = readNotes(lines, printed.shares, currency, premium?.amountMinor ?? null, deadlines);
+    const coverage = [...new Set([...notes, ...unread])].join('\n').slice(0, MAX_COVERAGE_CHARS);
 
     return {
-        kind: detectKind(clean, lines),
+        kind,
         policyNumber: readPolicyNumber(clean),
         coverage: coverage || null,
         items,

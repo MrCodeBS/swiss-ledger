@@ -140,6 +140,14 @@ export function lastDayOfNotice(endDate: string, months: number): string {
     return lastOfMonth.toISOString().slice(0, 10);
 }
 
+/** The same, moved to the Friday before if it falls on a weekend. */
+export function lastWorkdayOfNotice(endDate: string, months: number): string {
+    const day = new Date(`${lastDayOfNotice(endDate, months)}T00:00:00Z`);
+    const daysAfterFriday = Math.max(0, ((day.getUTCDay() + 6) % 7) - 4);
+    day.setUTCDate(day.getUTCDate() - daysAfterFriday);
+    return day.toISOString().slice(0, 10);
+}
+
 export interface YearlyPremium {
     currency: Currency;
     amountMinor: bigint;

@@ -5,6 +5,7 @@ PROGRAM-ID. INSURANCE-CALC.
 *> Reads one request per line from standard input:
 *>   PREMIUM|CHF|MONTH|312.05    adds a premium to the yearly total
 *>   NOTICE|2027-12-31|3         end of the policy, months of notice
+*>   WORKDAY|2027-12-31|1        the same, but never on a weekend
 *> Writes YEARLY|<currency>|<amount> and CANCEL_BY|<date>.
 *> Any wrong line ends the run with ERROR|<reason>, never with a guess.
 
@@ -29,6 +30,7 @@ COPY "FILESTAT.cpy".
 01 WS-KIND               PIC X(16) VALUE SPACES.
    88 KIND-PREMIUM       VALUE "PREMIUM".
    88 KIND-NOTICE        VALUE "NOTICE".
+   88 KIND-WORKDAY       VALUE "WORKDAY".
 01 WS-FIELD-1            PIC X(32) VALUE SPACES.
 01 WS-FIELD-2            PIC X(32) VALUE SPACES.
 01 WS-FIELD-3            PIC X(32) VALUE SPACES.
@@ -61,6 +63,10 @@ COPY "FILESTAT.cpy".
    05 WS-NEW-DD          PIC 9(02).
 01 WS-DAY-NO             PIC 9(08) COMP VALUE 0.
 01 WS-MONTH-NO           PIC 9(06) COMP VALUE 0.
+01 WS-WEEKS              PIC 9(08) COMP VALUE 0.
+01 WS-WEEKDAY            PIC 9(01) VALUE 0.
+   88 IS-SATURDAY        VALUE 6.
+   88 IS-SUNDAY          VALUE 0.
 01 WS-MONTHS             PIC S9(02) VALUE 0.
 01 WS-MONTH-END          PIC X(01) VALUE "N".
    88 ENDS-WITH-MONTH    VALUE "Y".
@@ -107,6 +113,7 @@ PROCESS-LINE.
         WHEN KIND-PREMIUM
             PERFORM ADD-PREMIUM
         WHEN KIND-NOTICE
+        WHEN KIND-WORKDAY
             PERFORM FIND-LAST-DAY
         WHEN OTHER
             MOVE "UNKNOWN_LINE" TO WS-ERROR
@@ -188,7 +195,23 @@ FIND-LAST-DAY.
         MOVE WS-END-DD TO WS-NEW-DD
     END-IF
 
+    IF KIND-WORKDAY
+        PERFORM MOVE-TO-FRIDAY
+    END-IF
+
     DISPLAY "CANCEL_BY|" WS-NEW-YYYY "-" WS-NEW-MM "-" WS-NEW-DD.
+
+*> Day 1 of INTEGER-OF-DATE, 1 January 1601, was a Monday.
+MOVE-TO-FRIDAY.
+    COMPUTE WS-DAY-NO = FUNCTION INTEGER-OF-DATE(WS-NEW-DATE)
+    DIVIDE WS-DAY-NO BY 7 GIVING WS-WEEKS REMAINDER WS-WEEKDAY
+    EVALUATE TRUE
+        WHEN IS-SATURDAY
+            SUBTRACT 1 FROM WS-DAY-NO
+        WHEN IS-SUNDAY
+            SUBTRACT 2 FROM WS-DAY-NO
+    END-EVALUATE
+    COMPUTE WS-NEW-DATE = FUNCTION DATE-OF-INTEGER(WS-DAY-NO).
 
 READ-NOTICE.
     IF WS-FIELD-1(1:4) IS NOT NUMERIC OR WS-FIELD-1(5:1) NOT = "-"

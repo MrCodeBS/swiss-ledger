@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { formatMinor, parseDecimalToMinor } from '../domain/money.ts';
 import type { Currency } from '../domain/types.ts';
-import { type InsurancePolicy, lastDayOfNotice, type YearlyPremium, yearlyPremiums } from '../insurance/policy.ts';
+import { type InsurancePolicy, lastDayOfNotice, lastWorkdayOfNotice, type YearlyPremium, yearlyPremiums } from '../insurance/policy.ts';
 import { type CobolEngine, resolveBinary } from './client.ts';
 
 /** Returns the output lines, or null when the program is missing or refused the input. */
@@ -33,4 +33,11 @@ export function lastDayOfNoticeWithCobol(endDate: string, months: number): { can
     const line = runInsuranceCalc([`NOTICE|${endDate}|${months}`])?.[0];
     if (line?.[0] === 'CANCEL_BY') return { cancelBy: line[1], engine: 'gnucobol' };
     return { cancelBy: lastDayOfNotice(endDate, months), engine: 'ts-fallback' };
+}
+
+/** The same, but never on a weekend. */
+export function lastWorkdayOfNoticeWithCobol(endDate: string, months: number): { cancelBy: string; engine: CobolEngine } {
+    const line = runInsuranceCalc([`WORKDAY|${endDate}|${months}`])?.[0];
+    if (line?.[0] === 'CANCEL_BY') return { cancelBy: line[1], engine: 'gnucobol' };
+    return { cancelBy: lastWorkdayOfNotice(endDate, months), engine: 'ts-fallback' };
 }
