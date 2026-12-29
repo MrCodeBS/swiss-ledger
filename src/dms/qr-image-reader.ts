@@ -38,8 +38,30 @@ function loadReader(): Promise<Reader | null> {
     return reader;
 }
 
-/** Width times height from the PNG or JPEG header, or null for anything else. */
+/** Start and size of the pixels in an uncompressed grey picture (PGM), as saved by pdftoppm. */
+function readPgmHeader(image: Buffer): { start: number; width: number; height: number } | null {
+    const header = /^P5\s+(\d+)\s+(\d+)\s+255\s/.exec(image.toString('latin1', 0, 64));
+    return header && { start: header[0].length, width: Number(header[1]), height: Number(header[2]) };
+}
+
+function readPgm(image: Buffer): ImageData | null {
+    const header = readPgmHeader(image);
+    if (!header) return null;
+    const { start, width, height } = header;
+    if (image.length < start + width * height) return null;
+    const data = new Uint8ClampedArray(width * height * 4);
+    for (let i = 0; i < width * height; i += 1) {
+        const at = i * 4;
+        data[at] = data[at + 1] = data[at + 2] = image[start + i];
+        data[at + 3] = 255;
+    }
+    return { data, width, height, colorSpace: 'srgb' } as ImageData;
+}
+
+/** Width times height from the PNG, JPEG or PGM header, or null for anything else. */
 export function countPixels(image: Buffer): number | null {
+    const pgm = readPgmHeader(image);
+    if (pgm) return pgm.width * pgm.height;
     if (image.length >= 24 && image.toString('latin1', 1, 4) === 'PNG') {
         return image.readUInt32BE(16) * image.readUInt32BE(20);
     }
@@ -61,15 +83,15 @@ export function countPixels(image: Buffer): number | null {
     return null;
 }
 
-/** The first Swiss QR-bill in a PNG or JPEG. Other QR codes are ignored. */
-async function readQrBillFromImage(image: Buffer): Promise<string | null> {
+/** The first Swiss QR-bill in a PNG, JPEG or PGM. Other QR codes are ignored. */
+export async function readQrBillFromImage(image: Buffer): Promise<string | null> {
     const pixels = countPixels(image);
     if (pixels === null || pixels > MAX_PIXELS) return null;
 
     const zxing = await loadReader();
     if (!zxing) return null;
     try {
-        const codes = await zxing.readBarcodes(new Uint8Array(image), { formats: ['QRCode'], tryHarder: true });
+        const codes = await zxing.readBarcodes(readPgm(image) ?? new Uint8Array(image), { formats: ['QRCode'], tryHarder: true });
         for (const code of codes) {
             // QR-bills are always UTF-8, but the code itself does not say so.
             const payload = findEmbeddedQrBillPayload(Buffer.from(code.bytes).toString('utf8'));
@@ -93,10 +115,10 @@ async function readQrBillFromPdf(pdf: Buffer): Promise<string | null> {
             const target = join(workDir, `page-${page}`);
             await run(
                 'pdftoppm',
-                ['-f', `${page}`, '-l', `${page}`, '-singlefile', '-scale-to', `${PAGE_PIXELS}`, '-gray', '-png', pdfPath, target],
+                ['-f', `${page}`, '-l', `${page}`, '-singlefile', '-scale-to', `${PAGE_PIXELS}`, '-gray', pdfPath, target],
                 { timeout },
             );
-            const payload = await readQrBillFromImage(readFileSync(`${target}.png`));
+            const payload = await readQrBillFromImage(readFileSync(`${target}.pgm`));
             if (payload) return payload;
         }
     } catch {

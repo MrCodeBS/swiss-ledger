@@ -176,8 +176,8 @@ export function looksReadable(text: string): boolean {
     return control / visible.length < 0.05 && alphanumeric / visible.length > 0.5;
 }
 
-/** Returns stdout, or '' when the tool is missing, fails or times out. */
-export type RunTool = (command: string, args: readonly string[], timeout: number) => Promise<string>;
+/** Returns stdout, or null when the tool is missing, fails or times out. */
+export type RunTool = (command: string, args: readonly string[], timeout: number) => Promise<string | null>;
 
 const execute = promisify(execFile);
 const runTool: RunTool = async (command, args, timeout) => {
@@ -185,7 +185,7 @@ const runTool: RunTool = async (command, args, timeout) => {
         return (await execute(command, args, { encoding: 'utf8', timeout, maxBuffer: 8 * 1024 * 1024 })).stdout;
     } catch (err) {
         logFailure(command, err as { code?: unknown; signal?: unknown; killed?: boolean });
-        return '';
+        return null;
     }
 };
 
@@ -215,7 +215,7 @@ function oneAtATime<T>(job: () => Promise<T>): Promise<T> {
 
 /** Mode 1 also detects pages that were scanned sideways or upside down. */
 async function ocrImage(imagePath: string, timeout: number, run: RunTool): Promise<string> {
-    return (await run('tesseract', [imagePath, 'stdout', '-l', 'deu+eng+fra+ita', '--psm', '1'], timeout)).trim();
+    return ((await run('tesseract', [imagePath, 'stdout', '-l', 'deu+eng+fra+ita', '--psm', '1'], timeout)) ?? '').trim();
 }
 
 function isScannedPage(pageText: string): boolean {
@@ -224,7 +224,7 @@ function isScannedPage(pageText: string): boolean {
 
 async function readPdf(pdfPath: string, nativeText: string, workDir: string, run: RunTool): Promise<string> {
     // pdftotext ends every page with a form feed.
-    const pages = (await run('pdftotext', ['-enc', 'UTF-8', '-layout', pdfPath, '-'], 8000)).split('\f').slice(0, -1);
+    const pages = ((await run('pdftotext', ['-enc', 'UTF-8', '-layout', pdfPath, '-'], 8000)) ?? '').split('\f').slice(0, -1);
     const scanned = pages.flatMap((text, i) => (isScannedPage(text) ? [i] : [])).slice(0, MAX_OCR_PAGES);
 
     const recognised = new Map<number, string>();
@@ -234,11 +234,13 @@ async function readPdf(pdfPath: string, nativeText: string, workDir: string, run
             for (const i of scanned) {
                 const target = join(workDir, `page-${i + 1}`);
                 const pageArgs = ['-f', `${i + 1}`, '-l', `${i + 1}`, '-singlefile'];
-                await run('pdftoppm', [...pageArgs, '-scale-to', `${OCR_PAGE_PIXELS}`, '-gray', '-png', pdfPath, target], 15_000);
+                // Uncompressed: saving a scan as PNG takes 16 seconds a page on a Raspberry Pi.
+                const saved = await run('pdftoppm', [...pageArgs, '-scale-to', `${OCR_PAGE_PIXELS}`, '-gray', pdfPath, target], 30_000);
                 const timeout = deadline - Date.now();
                 if (timeout <= 0) break;
-                if (existsSync(`${target}.png`)) recognised.set(i, await ocrImage(`${target}.png`, timeout, run));
-                rmSync(`${target}.png`, { force: true });
+                // A page that was only half saved cannot be read.
+                if (saved !== null && existsSync(`${target}.pgm`)) recognised.set(i, await ocrImage(`${target}.pgm`, timeout, run));
+                rmSync(`${target}.pgm`, { force: true });
             }
         });
     }
