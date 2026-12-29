@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { classifyAndExtractDocument } from '../src/dms/classifier.ts';
 import { cardCharges } from '../src/running-costs/card-statement.ts';
 import { type CostDocument, runningCosts } from '../src/running-costs/overview.ts';
 
@@ -52,4 +53,37 @@ test('subscriptions paid by card are running costs, the card bill is not', () =>
         ['SPOTIFY P3X Stockholm SE', 'CARD', true, 1125n, true, 3],
     ]);
     assert.deepEqual(totals, [{ currency: 'CHF', monthlyMinor: 3215n, yearlyMinor: 38580n }]);
+});
+
+test('a card bill is filed as a bank statement', () => {
+    const typeOf = (text: string) => classifyAndExtractDocument({ filename: 'scan.pdf', text, rawBytes: Buffer.from(text) }).docType;
+    assert.equal(typeOf('Swisscard AECS GmbH\nRechnung Ihrer Kreditkarte\nZahlbar bis 15.01.2027'), 'BANK_STMT');
+    // What was bought must not decide where the bill goes.
+    assert.equal(typeOf('Swisscard AECS GmbH\nRechnung\nKartennummer XXXX 1234\nTransaktionsdatum Betrag\n05.12.2026 Swisscom Energie 59.00\n06.12.2026 Apotheke Medizin 20.00'), 'BANK_STMT');
+    assert.equal(typeOf('Kreditkartenabrechnung\n05.12.2026 Beispiel Versicherung 59.00'), 'BANK_STMT');
+    assert.equal(typeOf('Quittung\nBezahlt mit Kreditkarte\nTotal CHF 12.00'), 'RECEIPT');
+    assert.equal(typeOf('Lebenslauf\nHackathon bei Viseca gewonnen'), 'EMPLOYMENT');
+});
+
+test('reads an English statement with one date per line', () => {
+    const text = `Swisscard AECS GmbH
+Statement date                   20.12.2026
+Date                      Transaction                                        Amount in CHF
+24.11.2026                YOUR PAYMENT – THANK YOU                                  640.10
+
+New transactions
+                          1234 56XXXX X7890 MUSTER HANS American Express
+05.12.2026                NETFLIX.COM, AMSTERDAM                                     20.90
+06.12.2026                COOP-1234 BEISPIEL, MUSTERWIL                               9.95
+07.12.2026                BEISPIEL* DIENST ABC, DUBLIN 2                             22.40
+                          CHF 21.85, +2.5% exchange fee (Foreign transaction)
+                          Total new transactions                                     53.25`;
+    assert.deepEqual(cardCharges(text).map((c) => [c.date, c.name, c.amountMinor]), [
+        ['2026-12-05', 'NETFLIX.COM, AMSTERDAM', 2090n],
+        ['2026-12-06', 'COOP-1234 BEISPIEL, MUSTERWIL', 995n],
+        ['2026-12-07', 'BEISPIEL* DIENST ABC, DUBLIN 2', 2240n],
+    ]);
+    // Swisscom sends bills, but here it was only paid with the card.
+    const bill = text.replace('NETFLIX.COM', 'SWISSCOM ENERGIE');
+    assert.equal(classifyAndExtractDocument({ filename: 'scan.pdf', text: bill, rawBytes: Buffer.from(bill) }).docType, 'BANK_STMT');
 });

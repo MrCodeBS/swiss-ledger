@@ -9,7 +9,7 @@ export interface CardCharge {
 }
 
 const CARD_STATEMENT = /viseca|swisscard|cembra|cornèr|cornercard|kartenabrechnung|kreditkartenrechnung|(?:credit )?card statement|\b\d{4} ?(?:\d{2})?(?:XX|\*\*)/i;
-const NOT_A_CHARGE = /saldo|übertrag|\btotal\b|zahlung|vielen dank|payment received|gutschrift|balance/i;
+const NOT_A_CHARGE = /saldo|übertrag|\btotal\b|zahlung|vielen dank|your payment|thank you|payment received|gutschrift|balance/i;
 const STARTS_WITH_DATE = /^\s*(\d{2})\.(\d{2})\.(\d{4}|\d{2})(?!\d)\s*/;
 /** The amount at the end, with the sign that marks money coming back. */
 const LAST_AMOUNT = /(?:^|\s)(?:(CHF|EUR|USD)\s+)?([-+]\s?)?(\d{1,3}(?:['’]\d{3})+|\d+)\.(\d{2})(\s?[-+]|\s+CR)?\s*$/;
