@@ -60,6 +60,7 @@ export function renewPolicy(stored: InsurancePolicy, read: InsurancePolicy): Ins
         docAsn: read.docAsn,
         kind: read.kind === 'OTHER' ? stored.kind : read.kind,
         insurer: stored.insurer,
+        person: stored.person ?? read.person,
         policyNumber: read.policyNumber ?? stored.policyNumber,
         coverage: renewNotes(stored.coverage, read.coverage),
         currency: read.currency,

@@ -248,6 +248,10 @@
                     <button type="button" class="btn" id="add-policy-btn">Add Policy</button>
                 </div>
                 <div id="insurance-suggestions" role="region" aria-label="Documents to check"></div>
+                <div class="person-filter hidden" id="person-filter">
+                    <label for="insurance-person">Person</label>
+                    <select id="insurance-person" class="sort-select"></select>
+                </div>
                 <p class="hidden" id="insurance-empty">No policies yet. Upload a policy under Documents and it is suggested here, or type it in with Add Policy.</p>
                 <div tabindex="0" role="region" aria-labelledby="insurance-heading" class="table-wrapper" id="insurance-table">
                     <table>
@@ -485,6 +489,11 @@
                     <select id="policy-doc"></select>
                 </div>
                 <div class="upload-msg" id="policy-status" role="status" aria-live="polite"></div>
+                <div class="field">
+                    <label for="policy-person">Who is insured (optional)</label>
+                    <input type="text" id="policy-person" name="person" maxlength="80" list="known-people" autocomplete="off" />
+                    <datalist id="known-people"></datalist>
+                </div>
                 <div class="field-row">
                     <div class="field">
                         <label for="policy-insurer">Insurer</label>
@@ -1455,10 +1464,31 @@
 
         const SHOWN_ITEMS = 5;
 
+        const SUPPLEMENTARY_LABELS = {
+            HOSPITAL: 'Hospital', DAILY_ALLOWANCE: 'Money per day', DENTAL: 'Dental', OUTPATIENT: 'Outpatient treatment',
+            ALTERNATIVE: 'Alternative medicine', TRAVEL: 'Travel', LUMP_SUM: 'Lump sum',
+        };
+        const WARD_LABELS = { GENERAL: 'general ward', SEMI_PRIVATE: 'semi-private ward', PRIVATE: 'private ward', FLEXIBLE: 'choice of ward' };
+
+        /** "Health, supplementary (VVG): Hospital, Dental" */
+        function kindText({ kind, health }) {
+            const label = POLICY_KIND_LABELS[kind];
+            if (!health || (!health.basic && !health.supplementary)) return label;
+            const types = health.types.map((t) => SUPPLEMENTARY_LABELS[t]).join(', ');
+            const parts = [health.basic && 'basic (KVG)', health.supplementary && `supplementary (VVG)${types && `: ${types}`}`].filter(Boolean);
+            return `${label}, ${parts.join(' and ')}`;
+        }
+
         function coverageList(policy) {
             const box = el('div', 'coverage');
             const lines = policy.items.filter((i) => i.covered).map((item) => {
                 const li = el('li', 'check-note', item.name);
+                if (item.law === 'VVG') {
+                    const type = [SUPPLEMENTARY_LABELS[item.type] || 'type not recognised', WARD_LABELS[item.ward]].filter(Boolean).join(', ');
+                    li.appendChild(el('small', '', `Supplementary (VVG): ${type}`));
+                } else if (item.law === 'KVG') {
+                    li.appendChild(el('small', '', 'Basic (KVG)'));
+                }
                 const amounts = [
                     item.limitSwiss && `up to ${policy.currency} ${item.limitSwiss}`,
                     item.deductibleSwiss && `deductible ${policy.currency} ${item.deductibleSwiss}`,
@@ -1546,11 +1576,11 @@
             if (!stored) {
                 const covers = policy.items.filter((i) => i.covered).length;
                 const exclusions = policy.items.length - covers;
-                title = isBill ? 'Insurance bill without a policy' : 'New policy found';
+                title = isBill ? 'Insurance bill without a policy' : 'New policy, not saved yet';
                 details = [
                     suggestion.person,
                     policy.insurer,
-                    policy.kind !== 'OTHER' && POLICY_KIND_LABELS[policy.kind],
+                    policy.kind !== 'OTHER' && kindText(policy),
                     covers > 0 && `${covers} cover${covers === 1 ? '' : 's'}`,
                     exclusions > 0 && `${exclusions} exclusion${exclusions === 1 ? '' : 's'}`,
                     policy.endDate && `ends ${policy.endDate}`,
@@ -1603,9 +1633,22 @@
 
         const KIND_STATUS = { FOUND: ['badge badge-pos', 'Found'], ENDED: ['badge badge-warn', 'Ended'], NOT_FOUND: ['badge', 'Not found'] };
 
+        document.getElementById('insurance-person').addEventListener('change', () => void loadInsurance());
+
         async function loadInsurance() {
             const res = await api('/api/insurance');
-            const { policies, yearly, suggestions, overview } = await res.json();
+            const data = await res.json();
+            const { policies, suggestions, people } = data;
+            const personSelect = document.getElementById('insurance-person');
+            const chosen = personSelect.value;
+            const nameOf = (group) => group.person || 'No name given';
+            personSelect.replaceChildren(new Option('Everyone', ''), ...people.map((g) => new Option(nameOf(g), nameOf(g))));
+            personSelect.value = people.some((g) => nameOf(g) === chosen) ? chosen : '';
+            document.getElementById('person-filter').classList.toggle('hidden', people.length < 2);
+            document.getElementById('known-people').replaceChildren(...people.filter((g) => g.person).map((g) => new Option(g.person)));
+            const group = people.find((g) => nameOf(g) === personSelect.value);
+            const { yearly, overview } = group || data;
+            const shown = (group ? [group] : people).flatMap((g) => g.policies.map((id) => policies.find((p) => p.id === id)));
             document.querySelector('[data-tab="insurance"]').textContent = suggestions.length > 0 ? `Insurance (${suggestions.length})` : 'Insurance';
             document.getElementById('insurance-suggestions').replaceChildren(...suggestions.map((s) => suggestionCard(s, policies)));
             document.getElementById('insurance-kinds').replaceChildren(...overview.map(({ kind, status, insurers, insuredTwice }) => {
@@ -1616,18 +1659,18 @@
             }));
             const cost = yearly.map((t) => `${t.currency} ${t.amountSwiss} per year`);
             document.getElementById('insurance-summary').textContent =
-                [`${policies.length} polic${policies.length === 1 ? 'y' : 'ies'}`, ...cost].join(' · ');
+                [`${shown.length} polic${shown.length === 1 ? 'y' : 'ies'}`, ...cost].join(' · ');
             document.getElementById('insurance-empty').classList.toggle('hidden', policies.length > 0);
             document.getElementById('insurance-table').classList.toggle('hidden', policies.length === 0);
 
             const tbody = document.getElementById('insurance-tbody');
             tbody.innerHTML = '';
-            for (const policy of policies) {
+            for (const policy of shown) {
                 const tr = document.createElement('tr');
                 const insurerTh = el('th', 'check-note', policy.insurer);
                 insurerTh.scope = 'row';
-                insurerTh.appendChild(el('small', '', POLICY_KIND_LABELS[policy.kind]));
                 if (policy.person) insurerTh.appendChild(el('small', '', policy.person));
+                insurerTh.appendChild(el('small', '', kindText(policy)));
                 if (policy.policyNumber) insurerTh.appendChild(el('small', 'mono', policy.policyNumber));
                 tr.appendChild(insurerTh);
                 tr.appendChild(el('td', '', undefined, 'Covers')).appendChild(coverageList(policy));
