@@ -109,21 +109,33 @@ async function runRepositoryContractSuite(repo: VaultRepository): Promise<void> 
         premiumPeriod: 'YEAR',
         endDate: '2027-12-31',
         cancelBy: '2027-09-30',
+        items: [
+            { name: 'Glas, "Küche"', covered: true, limitMinor: 300000n, deductibleMinor: 20000n },
+            { name: 'Erdbeben', covered: false, limitMinor: null, deductibleMinor: null },
+        ],
     };
     const empty: InsurancePolicy = {
         id: '00000000-2222-4333-8444-555555555555', docAsn: null, kind: 'OTHER', insurer: 'A', policyNumber: null, coverage: null,
-        currency: 'EUR', deductibleMinor: null, premiumMinor: null, premiumPeriod: null, endDate: null, cancelBy: null,
+        currency: 'EUR', deductibleMinor: null, premiumMinor: null, premiumPeriod: null, endDate: null, cancelBy: null, items: [],
     };
     await repo.savePolicy(empty);
     await repo.savePolicy(policy);
     await repo.savePolicy({ ...policy, deductibleMinor: 50000n });
     assert.deepEqual(await repo.listPolicies(), [{ ...policy, deductibleMinor: 50000n }, empty]);
+
+    // What was decided about each document. Deleting a policy keeps the decision.
+    await repo.savePolicyDocument(1, policy.id);
+    await repo.savePolicyDocument(2, policy.id);
+    await repo.savePolicyDocument(2, null);
+    assert.deepEqual(await repo.listPolicyDocuments(), [{ asn: 1, policyId: policy.id }, { asn: 2, policyId: null }]);
     assert.equal(await repo.deletePolicy(policy.id), true);
+    assert.deepEqual(await repo.listPolicyDocuments(), [{ asn: 1, policyId: null }, { asn: 2, policyId: null }]);
     assert.equal(await repo.deletePolicy(policy.id), false);
     assert.deepEqual(await repo.listPolicies(), [empty]);
 
     // Trash: hidden, restored, then deleted for good without reusing the number.
     await repo.savePolicy({ ...empty, docAsn: asn });
+    await repo.savePolicyDocument(asn, empty.id);
     await repo.saveDocumentText(asn, 'Steueramt');
     await repo.upsertInvoiceDecisions([{ ...SEED_TRIAGE_INVOICES[0], id: `ASN-${String(asn).padStart(6, '0')}` }], [{ invoiceId: `ASN-${String(asn).padStart(6, '0')}`, decision: 'PAY', reason: 'OK', rereadRequired: false }]);
     const checks = (await repo.listInvoiceDecisions()).length;
@@ -147,6 +159,7 @@ async function runRepositoryContractSuite(repo: VaultRepository): Promise<void> 
     assert.equal(await repo.getDocumentText(asn), null);
     assert.equal((await repo.listInvoiceDecisions()).length, checks - 1);
     assert.deepEqual(await repo.listPolicies(), [empty]);
+    assert.ok(!(await repo.listPolicyDocuments()).some((d) => d.asn === asn));
     const next = await repo.insertDocuments([letter]);
     assert.deepEqual([next.insertedCount, next.documents[0].asn, next.restored], [1, asn + 1, []]);
 

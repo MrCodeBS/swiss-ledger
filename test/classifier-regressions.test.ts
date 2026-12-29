@@ -84,6 +84,8 @@ test('names the issuer, not the bank in the payment details', () => {
     assert.equal(classify('Hans Muster\nRechnung\nBankverbindung:\nUBS Switzerland AG', 'muster.txt').correspondent, 'Muster');
     assert.equal(classify('UBS Switzerland AG\nKontoauszug').correspondent, 'UBS Switzerland AG');
     assert.equal(classify('', 'UBS_Kontoauszug.pdf').correspondent, 'UBS Switzerland AG');
+    assert.equal(classify('Migros Bank AG\nKontoauszug').correspondent, 'Migros Bank AG');
+    assert.equal(classify('Migros\nKassenbon\nTotal CHF 12.00').correspondent, 'Migros Genossenschaft');
     assert.equal(classify('Correspondent: Anna Beispiel\nUBS').correspondent, 'Anna Beispiel');
 });
 
