@@ -114,6 +114,8 @@ export const CATEGORY_RULES: readonly CategoryRule[] = [
                     'SCHADENFALL', 'SELBSTBEHALT', 'FRANCHISE', 'HAFTPFLICHT', 'HAUSRAT',
                 ],
             },
+            // A policy that covers the dentist is still a policy.
+            { weight: 5, keywords: ['VERSICHERUNGSPOLICE'] },
             { weight: 2, keywords: ['_ASSURANCE', '_INSURANCE_', '_POLICY_'] },
         ],
     },

@@ -110,6 +110,8 @@ export interface VaultRepository {
     /** Null when the document has not been read yet. */
     getDocumentText(asn: number): Promise<string | null>;
     listDocumentsWithoutText(): Promise<DmsDocument[]>;
+    /** Numbers of the documents that were read without finding any text. */
+    listEmptyTexts(): Promise<Set<number>>;
     listCategoryCounts(): Promise<Record<string, number>>;
     saveLinks(links: readonly DmsTransactionLink[]): Promise<void>;
     removeLinks(asn: number): Promise<void>;

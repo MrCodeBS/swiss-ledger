@@ -23,7 +23,7 @@ Open the address it prints, usually http://127.0.0.1:3000. The demo uses invente
 - **Takes whole folders.** Drop files or folders anywhere on the page, or take a photo with your phone. Bank statements and documents can be mixed.
 - **Sorts documents.** It detects the category, sender, date, amount and tags of each one. You can correct any result. If the sender or date isn't in the document, it is marked "Please check" until you save it.
 - **Searches the full text** of every document. "Zurich" also finds Zürich, words can be in any order, and "quotes" find an exact phrase. Each result shows the matching line.
-- **Reads scans**, including pages scanned sideways and PDFs that mix text with scanned pages.
+- **Reads scans** and says so when it finds no text, so you can have the file read again. This includes pages scanned sideways and PDFs that mix text with scanned pages.
 - **Reads Swiss QR-bills** from photos and PDFs, so the IBAN, amount and reference come from the QR code. A printed total that differs puts the invoice on hold.
 - **Imports scans by itself.** Let your scanner save to a folder, and new PDFs, JPEGs and PNGs are filed within seconds.
 - **Matches documents to payments** by QR reference, or by amount and date.
@@ -31,7 +31,7 @@ Open the address it prints, usually http://127.0.0.1:3000. The demo uses invente
 - **Looks up the company in Zefix**, the Swiss commercial register. If the number belongs to a company the invoice doesn't name, the invoice goes on hold.
 - **Shows what you spend**: per month and by type, such as groceries or insurance, compared with the months before. Transfers between your own accounts are left out.
 - **Lists all your banks**: those with uploaded statements, and those that only appear in your documents.
-- **Lists your insurance policies**: what each one covers, up to which amount, what is excluded, the deductible, the premium, the yearly total and the last day to cancel. An uploaded policy is suggested, and nothing counts until you check and save it.
+- **Lists your insurance policies**: what each one covers, up to which amount, what is excluded, the deductible, the premium, the yearly total and the last day to cancel. An uploaded policy is suggested, even if it was filed under another category, and nothing counts until you check and save it.
 - **Keeps policies up to date**: renewals and bills are matched to the policy you have. The app asks when you seem to have changed the insurer, and warns when two policies cover the same.
 - **Exports a tax year** as a ZIP with transactions, totals per account and currency, balances, original files, SHA-256 checksums, and a list of payments that still have no receipt.
 - **Has a trash.** Deleted documents can be restored. Before one is deleted forever, a COBOL program checks the ten years for which Swiss businesses must keep records. Certificates and company papers are marked to keep permanently.

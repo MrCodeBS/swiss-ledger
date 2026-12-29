@@ -32,7 +32,7 @@ import { normalizeIban } from '../domain/swiss-validators.ts';
 import type { BankId, Currency } from '../domain/types.ts';
 import { findOverlaps, insuranceOverview } from '../insurance/overview.ts';
 import { type InsurancePolicy, itemsToText, parsePolicyForm, type PolicyForm } from '../insurance/policy.ts';
-import { documentRole, type PolicySuggestion, readPolicy } from '../insurance/policy-reader.ts';
+import { documentRole, hasPolicyTitle, type PolicySuggestion, readPolicy } from '../insurance/policy-reader.ts';
 import { type PolicyKey, renewPolicy } from '../insurance/renewals.ts';
 import { createAuth, isLoopbackHost } from './auth.ts';
 
@@ -368,6 +368,65 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
     }
     const storeDocument = (document: NewDocument) => inOrder(() => storeNow(document));
 
+    /** Reads the text of a stored document again. Details someone typed in stay as they are. */
+    async function readAgain(asn: number): Promise<{ found: boolean; document: DmsDocument } | null> {
+        const stored = await repo.getDocumentByAsn(asn);
+        if (!stored || !existsSync(stored.sourceFile)) return null;
+        const text = await readDocumentText(readFileSync(stored.sourceFile), basename(stored.sourceFile));
+        return inOrder(async () => {
+            const doc = await repo.getDocumentByAsn(asn);
+            if (!doc) return null;
+            const found = text.trim() !== '';
+            let updated = doc;
+            if (found) {
+                const hadText = Boolean(await repo.getDocumentText(asn));
+                await repo.saveDocumentText(asn, text);
+                readInsuranceDocs.delete(asn);
+                if (!hadText) updated = await sortAgain(doc, text);
+            }
+            await repo.recordAudit({ actorType: 'user', action: 'read_document_again', entityType: 'document', metadata: { asn, correspondent: updated.correspondent, found } });
+            return { found, document: updated };
+        });
+    }
+
+    /** Replaces what was only a guess while the text was missing. */
+    async function sortAgain(doc: DmsDocument, text: string): Promise<DmsDocument> {
+        const filename = basename(doc.sourceFile).replace(`${doc.sha256.slice(0, 12)}_`, '');
+        const rawBytes = Buffer.from(text);
+        const read = classifyAndExtractDocument({ filename, text, rawBytes });
+        const blind = classifyAndExtractDocument({ filename, text: '', rawBytes: Buffer.alloc(0) });
+        const senderGuessed = doc.guessed?.includes('sender') ?? false;
+        const dateGuessed = doc.guessed?.includes('date') ?? false;
+        const docType = doc.docType === blind.docType ? read.docType : doc.docType;
+        const correspondent = senderGuessed ? read.correspondent : doc.correspondent;
+        const date = dateGuessed ? read.date : doc.date;
+        const oldTags = new Set([...blind.tags, ...(dateGuessed ? [doc.date.slice(0, 4)] : [])]);
+        const storagePath = buildSortedArchivePath(date, docType, correspondent, doc.asn, doc.storagePath || doc.sourceFile);
+        moveArchiveCopy(doc.storagePath, storagePath);
+        const updated = await repo.updateDocumentMetadata(doc.asn, {
+            docType,
+            correspondent,
+            date,
+            tags: Array.from(new Set([...doc.tags.filter((t) => !oldTags.has(t)), ...read.tags])),
+            ...(doc.amountMinor === 0n && { amountMinor: read.amountMinor, currency: read.currency }),
+            storagePath,
+            guessed: read.guessed.filter((field) => doc.guessed?.includes(field)),
+        });
+        if (!updated) return doc;
+        await checkInvoiceDocument(repo, updated, text, companyRegister);
+        await repo.removeLinks(doc.asn);
+        await rematchAllStoredDocuments(repo);
+        return updated;
+    }
+
+    function moveArchiveCopy(from: string, to: string): void {
+        const oldPath = join(vaultDir, 'archive', from);
+        const newPath = join(vaultDir, 'archive', to);
+        if (!from || from === to || !existsSync(oldPath)) return;
+        mkdirSync(dirname(newPath), { recursive: true });
+        renameSync(oldPath, newPath);
+    }
+
     async function listTrash() {
         const trash = await repo.listTrash();
         const { keepUntil } = checkRetentionWithCobol(trash, localDate());
@@ -479,25 +538,26 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
     }
 
     // The text of a document never changes, so each one is read once.
-    const readInsuranceDocs = new Map<number, { role: 'POLICY' | 'BILL' | 'OTHER'; read: PolicySuggestion }>();
+    const readInsuranceDocs = new Map<number, { role: 'POLICY' | 'BILL' | 'OTHER'; titled: boolean; read: PolicySuggestion }>();
 
     async function readInsuranceDoc(asn: number) {
         const known = readInsuranceDocs.get(asn);
         if (known) return known;
         const text = await repo.getDocumentText(asn);
         if (!text) return null;
-        const result = { role: documentRole(text), read: readPolicy(text) };
+        const result = { role: documentRole(text), titled: hasPolicyTitle(text), read: readPolicy(text) };
         readInsuranceDocs.set(asn, result);
         return result;
     }
 
-    /** Insurance documents nobody decided about yet, with the policy they seem to belong to. */
+    /** Policies and insurance bills nobody decided about yet, with the policy they seem to belong to. */
     async function suggestPolicies(policies: readonly InsurancePolicy[], documents: readonly DmsDocument[], decided: ReadonlySet<number>) {
         const found: Array<{ role: 'POLICY' | 'BILL'; policy: InsurancePolicy }> = [];
         for (const doc of documents) {
-            if (doc.docType !== 'INSURANCE' || decided.has(doc.asn)) continue;
+            if (decided.has(doc.asn)) continue;
             const result = await readInsuranceDoc(doc.asn);
             if (!result || result.role === 'OTHER') continue;
+            if (doc.docType !== 'INSURANCE' && !(result.role === 'POLICY' && result.titled)) continue;
             found.push({ role: result.role, policy: { ...result.read, id: '', docAsn: doc.asn, insurer: doc.correspondent } });
         }
         const { matches } = matchDocumentsWithCobol(policies.map(policyKey), found.map(({ role, policy }, i) => ({ ...policyKey(policy, i), role })));
@@ -641,6 +701,7 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
                 const onlyGuessed = url.searchParams.get('check') === 'yes';
                 const search = await repo.searchDocuments(q, { category, sort, onlyGuessed });
                 const categoryCounts = await repo.listCategoryCounts();
+                const emptyTexts = await repo.listEmptyTexts();
                 sendJson(res, 200, {
                     brand: 'SINGH GLOBAL',
                     query: q.trim() || '*',
@@ -650,7 +711,7 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
                     toCheck: (await repo.searchDocuments('', { onlyGuessed: true })).documents.length,
                     totalFormatted: formatMinor(search.totalMinor),
                     totalSwiss: formatSwissMinor(search.totalMinor),
-                    documents: search.documents.map((d) => ({ ...serializeDocument(d), snippet: search.snippets.get(d.asn) ?? null })),
+                    documents: search.documents.map((d) => ({ ...serializeDocument(d), noText: emptyTexts.has(d.asn), snippet: search.snippets.get(d.asn) ?? null })),
                 });
                 return;
             }
@@ -659,6 +720,7 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
                 const accounts = await repo.listAccounts();
                 const search = await repo.searchDocuments('*', { sort: 'newest' });
                 const categoryCounts = await repo.listCategoryCounts();
+                const emptyTexts = await repo.listEmptyTexts();
                 const links = await repo.listLinks();
                 const triage = await repo.listInvoiceDecisions();
 
@@ -699,7 +761,7 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
                     dms: {
                         totalFormatted: formatMinor(search.totalMinor),
                         totalSwiss: formatSwissMinor(search.totalMinor),
-                        documents: search.documents.map(serializeDocument),
+                        documents: search.documents.map((d) => ({ ...serializeDocument(d), noText: emptyTexts.has(d.asn) })),
                     },
                     matches: links,
                     triage: triage.map(serializeCheck),
@@ -758,6 +820,13 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
                 const asn = Number(textMatch[1]);
                 const text = (await repo.getDocumentByAsn(asn)) ? await repo.getDocumentText(asn) : null;
                 sendJson(res, text === null ? 404 : 200, text === null ? { error: 'This document has not been read yet' } : { text });
+                return;
+            }
+
+            const readAgainMatch = /^\/api\/documents\/(\d{1,9})\/read-again$/.exec(pathname);
+            if (method === 'POST' && readAgainMatch) {
+                const result = await readAgain(Number(readAgainMatch[1]));
+                sendJson(res, result ? 200 : 404, result ? { found: result.found, document: { ...serializeDocument(result.document), noText: !result.found } } : { error: 'Document not found' });
                 return;
             }
 
@@ -850,12 +919,7 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
                     existing.storagePath || existing.sourceFile,
                 );
 
-                const oldArchive = join(vaultDir, 'archive', existing.storagePath);
-                const newArchive = join(vaultDir, 'archive', newStoragePath);
-                if (existing.storagePath !== newStoragePath && existsSync(oldArchive)) {
-                    mkdirSync(dirname(newArchive), { recursive: true });
-                    renameSync(oldArchive, newArchive);
-                }
+                moveArchiveCopy(existing.storagePath, newStoragePath);
 
                 const updated = await repo.updateDocumentMetadata(asn, {
                     docType: nextType,
@@ -975,7 +1039,7 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
                 sendJson(res, duplicate ? 200 : 201, {
                     duplicate,
                     restored,
-                    document: serializeDocument(saved),
+                    document: { ...serializeDocument(saved), noText: !text.trim() },
                     invoiceCheck: check ? serializeCheck(check) : null,
                     autoSorted: {
                         category: saved.docType,
