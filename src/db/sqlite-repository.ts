@@ -7,7 +7,7 @@ import type { DmsDocStatus, DmsDocType, DmsDocument, DmsTransactionLink } from '
 import type { ExtractedInvoice, InvoiceDecision, RegisterStatus, TriageReason, UncheckedField } from '../domain/invoice-triage.ts';
 import type { BankId, Currency, NormalizedTransaction, ParsedStatement } from '../domain/types.ts';
 import { filterDocuments, findSnippet, foldForSearch, parseGuessed, parseSearchTerms, toStoredText } from './document-search.ts';
-import type { InsurancePolicy, PolicyKind, PremiumPeriod } from '../insurance/policy.ts';
+import { type InsurancePolicy, itemsFromText, itemsToText, type PolicyKind, type PremiumPeriod } from '../insurance/policy.ts';
 import type {
     DocumentInsertResult,
     DocumentMetadataPatch,
@@ -130,7 +130,13 @@ CREATE TABLE IF NOT EXISTS insurance_policies (
     premium_minor TEXT,
     premium_period TEXT,
     end_date TEXT,
-    cancel_by TEXT
+    cancel_by TEXT,
+    items TEXT NOT NULL DEFAULT '[]'
+);
+
+CREATE TABLE IF NOT EXISTS policy_documents (
+    doc_asn INTEGER PRIMARY KEY,
+    policy_id TEXT
 );
 
 CREATE TABLE IF NOT EXISTS audit_entries (
@@ -167,6 +173,7 @@ interface PolicyRow {
     premium_period: string | null;
     end_date: string | null;
     cancel_by: string | null;
+    items: string;
 }
 
 function buildCanonicalPath(doc: DmsDocument, asn: number): string {
@@ -210,6 +217,10 @@ export class SqliteVaultRepository implements VaultRepository {
             this.db.exec(`ALTER TABLE invoice_decisions ADD COLUMN unchecked TEXT NOT NULL DEFAULT '';
                 ALTER TABLE invoice_decisions ADD COLUMN register_status TEXT;
                 ALTER TABLE invoice_decisions ADD COLUMN register_name TEXT;`);
+        }
+        const policyCols = this.db.prepare('PRAGMA table_info(insurance_policies)').all() as Array<{ name: string }>;
+        if (!policyCols.some((c) => c.name === 'items')) {
+            this.db.exec(`ALTER TABLE insurance_policies ADD COLUMN items TEXT NOT NULL DEFAULT '[]';`);
         }
     }
 
@@ -492,6 +503,7 @@ export class SqliteVaultRepository implements VaultRepository {
                 db.prepare('DELETE FROM document_transaction_links WHERE doc_asn = ?').run(asn);
                 db.prepare('DELETE FROM invoice_decisions WHERE invoice_id = ?').run(invoiceIdFor(asn));
                 db.prepare('UPDATE insurance_policies SET doc_asn = NULL WHERE doc_asn = ?').run(asn);
+                db.prepare('DELETE FROM policy_documents WHERE doc_asn = ?').run(asn);
             }
             db.exec('COMMIT');
             return found;
@@ -717,6 +729,7 @@ export class SqliteVaultRepository implements VaultRepository {
             premiumPeriod: r.premium_period as PremiumPeriod | null,
             endDate: r.end_date,
             cancelBy: r.cancel_by,
+            items: itemsFromText(r.items),
         }));
     }
 
@@ -725,17 +738,32 @@ export class SqliteVaultRepository implements VaultRepository {
             .prepare(
                 `INSERT OR REPLACE INTO insurance_policies (
                     id, doc_asn, kind, insurer, policy_number, coverage, currency,
-                    deductible_minor, premium_minor, premium_period, end_date, cancel_by
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                    deductible_minor, premium_minor, premium_period, end_date, cancel_by, items
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             )
             .run(
                 p.id, p.docAsn, p.kind, p.insurer, p.policyNumber, p.coverage, p.currency,
                 p.deductibleMinor?.toString() ?? null, p.premiumMinor?.toString() ?? null, p.premiumPeriod, p.endDate, p.cancelBy,
+                itemsToText(p.items),
             );
     }
 
     async deletePolicy(id: string): Promise<boolean> {
-        return Number(this.conn().prepare('DELETE FROM insurance_policies WHERE id = ?').run(id).changes) > 0;
+        const db = this.conn();
+        db.prepare('UPDATE policy_documents SET policy_id = NULL WHERE policy_id = ?').run(id);
+        return Number(db.prepare('DELETE FROM insurance_policies WHERE id = ?').run(id).changes) > 0;
+    }
+
+    async savePolicyDocument(asn: number, policyId: string | null): Promise<void> {
+        this.conn().prepare('INSERT OR REPLACE INTO policy_documents (doc_asn, policy_id) VALUES (?, ?)').run(asn, policyId);
+    }
+
+    async listPolicyDocuments(): Promise<Array<{ asn: number; policyId: string | null }>> {
+        const rows = this.conn().prepare('SELECT doc_asn, policy_id FROM policy_documents ORDER BY doc_asn').all() as unknown as Array<{
+            doc_asn: number;
+            policy_id: string | null;
+        }>;
+        return rows.map((r) => ({ asn: r.doc_asn, policyId: r.policy_id }));
     }
 
     async recordAudit(entry: RepositoryAuditEntry): Promise<void> {

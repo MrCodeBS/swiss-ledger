@@ -225,7 +225,7 @@
       10 CX-TAG-NAME PIC X(16).
       10 CX-TAG-KEYWORD PIC X(24).
 
-01 CX-SENDER-COUNT PIC 9(04) COMP VALUE 34.
+01 CX-SENDER-COUNT PIC 9(04) COMP VALUE 35.
 01 CX-SENDER-DATA.
    05 FILLER PIC X(56) VALUE "_STEUERAMT_             Steueramt                       ".
    05 FILLER PIC X(56) VALUE "_GEMEINDE_              Gemeinde                        ".
@@ -253,6 +253,7 @@
    05 FILLER PIC X(56) VALUE "_POSTFINANCE_           PostFinance AG                  ".
    05 FILLER PIC X(56) VALUE "_RAIFFEISEN_            Raiffeisen Schweiz              ".
    05 FILLER PIC X(56) VALUE "_VALIANT_               Valiant Bank AG                 ".
+   05 FILLER PIC X(56) VALUE "_MIGROS_BANK_           Migros Bank AG                  ".
    05 FILLER PIC X(56) VALUE "_SBB_                   SBB CFF FFS                     ".
    05 FILLER PIC X(56) VALUE "_CFF_                   SBB CFF FFS                     ".
    05 FILLER PIC X(56) VALUE "_FFS_                   SBB CFF FFS                     ".
@@ -262,6 +263,6 @@
    05 FILLER PIC X(56) VALUE "_GALAXUS_               Digitec Galaxus AG              ".
    05 FILLER PIC X(56) VALUE "_HELVETIA_              Helvetia                        ".
 01 CX-SENDER-TABLE REDEFINES CX-SENDER-DATA.
-   05 CX-SENDER-ENTRY OCCURS 34 TIMES.
+   05 CX-SENDER-ENTRY OCCURS 35 TIMES.
       10 CX-SENDER-KEYWORD PIC X(24).
       10 CX-SENDER-NAME PIC X(32).

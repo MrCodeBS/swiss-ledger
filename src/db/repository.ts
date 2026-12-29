@@ -120,7 +120,11 @@ export interface VaultRepository {
     /** The next cancel-by date first; policies without one last. */
     listPolicies(): Promise<InsurancePolicy[]>;
     savePolicy(policy: InsurancePolicy): Promise<void>;
+    /** Its documents stay marked as looked at. */
     deletePolicy(id: string): Promise<boolean>;
+    /** Notes which policy a document belongs to. Null means none, so it is not suggested again. */
+    savePolicyDocument(asn: number, policyId: string | null): Promise<void>;
+    listPolicyDocuments(): Promise<Array<{ asn: number; policyId: string | null }>>;
     recordAudit(entry: RepositoryAuditEntry): Promise<void>;
     /** Oldest first. */
     listAuditEntries(): Promise<AuditEntry[]>;

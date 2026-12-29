@@ -22,7 +22,8 @@ test('reads a policy document', () => {
     assert.deepEqual(readPolicy(HOUSEHOLD), {
         kind: 'HOUSEHOLD',
         policyNumber: '12.345.678',
-        coverage: "Versicherungssumme Hausrat CHF 60'000",
+        coverage: null,
+        items: [{ name: 'Hausrat', covered: true, limitMinor: 6000000n, deductibleMinor: null }],
         currency: 'CHF',
         deductibleMinor: 20000n,
         premiumMinor: 31240n,
@@ -90,7 +91,7 @@ test('policies can be added from a document, changed and removed', async () => {
         return { status: res.status, data: await res.json() };
     };
     try {
-        assert.deepEqual((await send('GET', '/insurance')).data, { policies: [], yearly: [] });
+        assert.deepEqual((await send('GET', '/insurance')).data.policies, []);
         const upload = await send('POST', '/upload/document', { filename: 'police.txt', contentBase64: Buffer.from(HOUSEHOLD).toString('base64') });
         const { asn } = upload.data.document;
 

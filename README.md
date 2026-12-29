@@ -28,7 +28,10 @@ Open the address it prints, usually http://127.0.0.1:3000. The demo uses invente
 - **Matches documents to payments** by QR reference, or by amount and date.
 - **Checks every uploaded invoice**: IBAN, Swiss company number (UID), QR reference, VAT total, dates and duplicates. Problems, and amounts above 5'000, put the invoice on hold until you approve it, and anything it could not read is listed instead of counted as checked.
 - **Looks up the company in Zefix**, the Swiss commercial register. If the number belongs to a company the invoice doesn't name, the invoice goes on hold.
-- **Lists your insurance policies**: what each one covers, the deductible, the premium, the yearly total and the last day to cancel. A policy document fills in the form, and you check it before saving.
+- **Shows what you spend**: per month and by type, such as groceries or insurance, compared with the months before. Transfers between your own accounts are left out.
+- **Lists all your banks**: those with uploaded statements, and those that only appear in your documents.
+- **Lists your insurance policies**: what each one covers, up to which amount, what is excluded, the deductible, the premium, the yearly total and the last day to cancel. An uploaded policy is suggested, and nothing counts until you check and save it.
+- **Keeps policies up to date**: renewals and bills are matched to the policy you have. The app asks when you seem to have changed the insurer, and warns when two policies cover the same.
 - **Exports a tax year** as a ZIP with transactions, totals per account and currency, balances, original files, SHA-256 checksums, and a list of payments that still have no receipt.
 - **Has a trash.** Deleted documents can be restored. Before one is deleted forever, a COBOL program checks the ten years for which Swiss businesses must keep records. Certificates and company papers are marked to keep permanently.
 - **Backs up every night** and shows when a backup fails. One command brings everything back.
@@ -48,7 +51,7 @@ flowchart LR
     Vault --> Export
 ```
 
-The TypeScript app runs directly on Node.js without a framework. Ten small COBOL programs handle ledger totals, settlement, invoice checks, the document catalog, classification, insurance dates and premiums, the tax-year totals, how long to keep a document, and the check of the history. The Docker image includes them. Without a COBOL compiler, the app uses its TypeScript versions instead.
+The TypeScript app runs directly on Node.js without a framework. Twelve small COBOL programs handle ledger totals, settlement, invoice checks, the document catalog, classification, insurance dates and premiums, matching policies with their renewals and bills, the tax-year totals, spending per month, how long to keep a document, and the check of the history. The Docker image includes them. Without a COBOL compiler, the app uses its TypeScript versions instead.
 
 ### Design decisions
 
@@ -115,7 +118,10 @@ CI also compiles and tests the COBOL programs, runs the storage tests against Po
 - Classification uses keywords, so unusual letters may land in the wrong category.
 - The dashboard total adds up balances without converting currencies. The tax export keeps them separate.
 - Bank alert emails can be read from `.eml` files, but there is no live mailbox connection.
-- Policy details are read by keyword and have not been tested on real policies. The cancel-by date is worked out from the end date and notice period, so check it against your contract. The app does not send reminders.
+- Policy details are read by keyword from German and English documents and have not been tested on real policies. When it is unclear which column an amount belongs to, it stays empty. A kind marked "Not found" can still be insured, for example accidents through an employer.
+- Spending is sorted by the name of who was paid. What the app does not know is listed as "Other". A credit card bill counts as one payment, and refunds count as money in.
+- A change of insurer or double insurance is only a question to you. The app does not cancel anything.
+- The cancel-by date is worked out from the end date and notice period, so check it against your contract. The app does not send reminders.
 - The tax export records your own data. It is not tax advice.
 
 ## Next steps

@@ -1,6 +1,7 @@
 import { amountOnLine, findDate } from '../dms/classifier.ts';
 import { lastDayOfNoticeWithCobol } from '../cobol/insurance.ts';
 import type { Currency } from '../domain/types.ts';
+import { readCoverage } from './coverage-reader.ts';
 import type { InsurancePolicy, PolicyKind, PremiumPeriod } from './policy.ts';
 
 /** Values found in a policy document. Anything unclear stays null for the user to fill in. */
@@ -20,7 +21,7 @@ const KIND_WORDS: Array<[PolicyKind, RegExp]> = [
     ['BUILDING', /gebäudeversicherung|building insurance/gi],
     ['HEALTH', /krankenkasse|krankenversicherung|krankenpflege|grundversicherung|health insurance|\bKVG\b/gi],
     ['LIABILITY', /haftpflicht|liability/gi],
-    ['ACCIDENT', /unfallversicherung|accident insurance/gi],
+    ['ACCIDENT', /unfallversicherung|unfalldeckung|accident insurance|accident cover/gi],
 ];
 
 const PERIOD_WORDS: Array<[PremiumPeriod, RegExp]> = [
@@ -32,6 +33,8 @@ const PERIOD_WORDS: Array<[PremiumPeriod, RegExp]> = [
 
 const NUMBER_LABEL =
     /(?:policen?|vertrags?|versicherungsschein|policy|contract)[-\s]*(?:nr\b\.?|nummer|no\b\.?|number)\s*:?\s*([A-Z]{0,4}[ .-]?\d[\d./-]*(?: \d[\d./-]*)*)/i;
+/** Some insurers print "Police 12.345.678" without "Nr.". */
+const SHORT_NUMBER_LABEL = /\b(?:police|policy)\s*:?\s*([A-Z]{0,4}[ .-]?\d[\d./-]*(?: \d[\d./-]*)*)/i;
 const DEDUCTIBLE = /selbstbehalt|franchise|deductible/i;
 const PREMIUM = /prämie|premium/i;
 const PREMIUM_TOTAL = /total|gesamt|zu bezahlen/i;
@@ -78,7 +81,18 @@ function periodIn(text: string): PremiumPeriod | null {
     return PERIOD_WORDS.find(([, words]) => words.test(text))?.[0] ?? null;
 }
 
-function detectKind(text: string): PolicyKind {
+/** The kind of insurance that is named first. */
+export function kindIn(text: string): PolicyKind | null {
+    const found = KIND_WORDS.map(([kind, words]) => ({ kind, at: text.search(words) })).filter((k) => k.at >= 0);
+    return found.sort((a, b) => a.at - b.at)[0]?.kind ?? null;
+}
+
+const COMPANY = /\b(?:AG|SA|GmbH|Ltd|Genossenschaft)\b/;
+
+function detectKind(text: string, lines: readonly string[]): PolicyKind {
+    // The title decides. Company names do not: a life insurer also sells car insurance.
+    const title = lines.slice(0, 15).find((l) => l.length <= 70 && !/\d/.test(l) && !COMPANY.test(l) && /(?:versicherung|police|schutz|insurance|policy)$/i.test(l) && kindIn(l));
+    if (title) return kindIn(title) ?? 'OTHER';
     let best: PolicyKind = 'OTHER';
     let bestHits = 0;
     for (const [kind, words] of KIND_WORDS) {
@@ -103,9 +117,39 @@ function noticeMonths(part: string): number | null {
     return months && months <= 12 ? months : null;
 }
 
+function readPolicyNumber(text: string): string | null {
+    const labelled = NUMBER_LABEL.exec(text)?.[1];
+    if (labelled) return labelled.trim().slice(0, 40);
+    const short = SHORT_NUMBER_LABEL.exec(text)?.[1].trim() ?? '';
+    return short.replace(/\D/g, '').length >= 6 && !findDate(short) ? short.slice(0, 40) : null;
+}
+
+const cleanText = (text: string) => text.normalize('NFC').slice(0, 200_000);
+const linesOf = (text: string) => text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+
+const BILL_TITLE = /^(?:prämien)?rechnung\b|^(?:premium )?invoice\b|^(?:zahlungserinnerung|mahnung)\b|^zahlbar bis\b|^payable by\b/i;
+const POLICY_TITLE = /\bpolicen?\b|versicherungs(?:police|ausweis|schein|vertrag)|\bpolicy\b/i;
+/** Letters that mention a policy but are not one. */
+const OTHER_TITLE = /leistungsabrechnung|schadenmeldung|schadenanzeige|offerte|\bantrag|kündigungsbestätigung|\bquote\b|\bclaim\b/i;
+
+/** Whether a document is a policy, a bill for one, or something else from an insurer. */
+export function documentRole(text: string): 'POLICY' | 'BILL' | 'OTHER' {
+    const clean = cleanText(text);
+    const lines = linesOf(clean);
+    const top = lines.slice(0, 15);
+    const bill = top.findIndex((l) => BILL_TITLE.test(l));
+    const policy = top.findIndex((l) => POLICY_TITLE.test(l));
+    if (top.some((l) => OTHER_TITLE.test(l))) return 'OTHER';
+    const hasItems = readCoverage(lines).items.length > 0;
+    // A policy can have its first bill printed below.
+    if (bill >= 0 && !(policy >= 0 && policy < bill && hasItems)) return 'BILL';
+    if (policy < 0) return 'OTHER';
+    return hasItems || readPolicyNumber(clean) || lines.some((l) => END.test(l) && endDateIn(l)) ? 'POLICY' : 'OTHER';
+}
+
 export function readPolicy(text: string): PolicySuggestion {
-    const clean = text.normalize('NFC').slice(0, 200_000);
-    const lines = clean.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    const clean = cleanText(text);
+    const lines = linesOf(clean);
     const firstValue = <T>(label: RegExp, read: (part: string) => T | null): T | null => {
         for (let i = 0; i < lines.length; i += 1) {
             const value = label.test(lines[i]) ? valueAt(lines, i, label, read) : null;
@@ -124,13 +168,20 @@ export function readPolicy(text: string): PolicySuggestion {
     const printedCancelBy = firstValue(CANCEL_BY, endDateIn);
     const cancelBy = printedCancelBy ?? (endDate && months ? lastDayOfNoticeWithCobol(endDate, months).cancelBy : null);
 
-    const coverage = lines.filter((l) => COVERED.test(l)).slice(0, 6).join('\n').slice(0, MAX_COVERAGE_CHARS);
+    const printed = readCoverage(lines);
+    const currency = premium?.currency ?? deductible?.currency ?? printed.items.find((i) => i.currency)?.currency ?? 'CHF';
+    const items = printed.items.map(({ currency: printedIn, ...item }) =>
+        printedIn === null || printedIn === currency ? item : { ...item, limitMinor: null, deductibleMinor: null },
+    );
+    // What could not be read as a line stays available as text.
+    const coverage = lines.filter((l, i) => COVERED.test(l) && !printed.usedLines.has(i)).slice(0, 6).join('\n').slice(0, MAX_COVERAGE_CHARS);
 
     return {
-        kind: detectKind(clean),
-        policyNumber: NUMBER_LABEL.exec(clean)?.[1].trim().slice(0, 40) ?? null,
+        kind: detectKind(clean, lines),
+        policyNumber: readPolicyNumber(clean),
         coverage: coverage || null,
-        currency: premium?.currency ?? deductible?.currency ?? 'CHF',
+        items,
+        currency,
         deductibleMinor: deductible?.amountMinor ?? null,
         premiumMinor: premium?.amountMinor ?? null,
         premiumPeriod: premium ? periodIn(premiumLine) : null,

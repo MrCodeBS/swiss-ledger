@@ -257,6 +257,7 @@ export const KNOWN_SENDERS: readonly KnownSender[] = [
     { name: 'PostFinance AG', keywords: ['_POSTFINANCE_'], defaultType: 'BANK_STMT' },
     { name: 'Raiffeisen Schweiz', keywords: ['_RAIFFEISEN_'], defaultType: 'BANK_STMT' },
     { name: 'Valiant Bank AG', keywords: ['_VALIANT_'], defaultType: 'BANK_STMT' },
+    { name: 'Migros Bank AG', keywords: ['_MIGROS_BANK_'], defaultType: 'BANK_STMT' },
     { name: 'SBB CFF FFS', keywords: ['_SBB_', '_CFF_', '_FFS_'], defaultType: 'RECEIPT' },
     { name: 'Coop Genossenschaft', keywords: ['_COOP_'], defaultType: 'RECEIPT' },
     { name: 'Migros Genossenschaft', keywords: ['_MIGROS_'], defaultType: 'RECEIPT' },

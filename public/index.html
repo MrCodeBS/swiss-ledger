@@ -69,6 +69,7 @@
             <button type="button" class="tab" role="tab" aria-selected="true" tabindex="0" data-tab="all">Overview</button>
             <button type="button" class="tab" role="tab" aria-selected="false" tabindex="-1" data-tab="accounts">Accounts</button>
             <button type="button" class="tab" role="tab" aria-selected="false" tabindex="-1" data-tab="dms">Documents</button>
+            <button type="button" class="tab" role="tab" aria-selected="false" tabindex="-1" data-tab="spending">Spending</button>
             <button type="button" class="tab" role="tab" aria-selected="false" tabindex="-1" data-tab="matches">Matches</button>
             <button type="button" class="tab" role="tab" aria-selected="false" tabindex="-1" data-tab="triage">Checks</button>
             <button type="button" class="tab" role="tab" aria-selected="false" tabindex="-1" data-tab="insurance">Insurance</button>
@@ -85,6 +86,11 @@
                     </form>
                 </div>
                 <div class="accounts-strip" id="accounts-strip"></div>
+                <div id="banks">
+                    <h3 class="kinds-title">All your banks</h3>
+                    <ul class="kinds" id="banks-list"></ul>
+                    <p class="kinds-note">A balance needs an uploaded statement. Banks found in documents can include old accounts.</p>
+                </div>
             </section>
 
             <section class="panel" data-panel="dms">
@@ -194,6 +200,19 @@
                 </section>
             </div>
 
+            <section class="panel" data-panel="spending">
+                <div class="panel-head">
+                    <div>
+                        <span class="card-title" id="spending-heading">SPENDING</span>
+                        <div class="mono" id="spending-summary" style="font-size: 0.78rem; color: var(--ink-2); margin-top: 4px;"></div>
+                    </div>
+                    <select class="sort-select hidden" id="spending-month" aria-label="Month"></select>
+                </div>
+                <p class="hidden" id="spending-empty">Nothing here yet. Upload a bank statement (CAMT.053) to see what you spend.</p>
+                <div id="spending-list"></div>
+                <p class="kinds-note hidden" id="spending-note">Only accounts and months with an uploaded statement are counted. Payments are sorted by the name of who was paid. Open a line to see them.</p>
+            </section>
+
             <section class="panel" data-panel="insurance">
                 <div class="panel-head">
                     <div>
@@ -202,7 +221,8 @@
                     </div>
                     <button type="button" class="btn" id="add-policy-btn">Add Policy</button>
                 </div>
-                <p class="hidden" id="insurance-empty">No policies yet. Upload a policy under Documents, then choose it in Add Policy to fill in the form, or type it in.</p>
+                <div id="insurance-suggestions" role="region" aria-label="Documents to check"></div>
+                <p class="hidden" id="insurance-empty">No policies yet. Upload a policy under Documents and it is suggested here, or type it in with Add Policy.</p>
                 <div tabindex="0" role="region" aria-labelledby="insurance-heading" class="table-wrapper" id="insurance-table">
                     <table>
                         <thead>
@@ -214,12 +234,15 @@
                                 <th scope="col" class="num">Premium</th>
                                 <th scope="col">Cancel by</th>
                                 <th scope="col">Document</th>
-                                <th scope="col">Action</th>
+                                <th scope="col" class="edit-cell">Action</th>
                             </tr>
                         </thead>
                         <tbody id="insurance-tbody"></tbody>
                     </table>
                 </div>
+                <h3 class="kinds-title">Common kinds of insurance</h3>
+                <ul class="kinds" id="insurance-kinds"></ul>
+                <p class="kinds-note">“Not found” only means that no saved policy shows it. You may still be insured, for example against accidents through your employer. “Insured twice?” means that several current policies show the same kind. That can be right, for example for two cars. This is not advice to buy or cancel insurance.</p>
             </section>
 
             <section class="panel" data-panel="history">
@@ -435,9 +458,15 @@
                         <select id="policy-kind" name="kind"></select>
                     </div>
                 </div>
+                <fieldset class="item-lines">
+                    <legend>What it covers</legend>
+                    <p class="item-hint">Name, covered or excluded, insured up to, deductible</p>
+                    <div id="policy-items"></div>
+                    <button type="button" class="btn btn-sm" id="add-item-btn">Add line</button>
+                </fieldset>
                 <div class="field">
-                    <label for="policy-coverage">What it covers</label>
-                    <textarea id="policy-coverage" name="coverage" rows="4" maxlength="500"></textarea>
+                    <label for="policy-coverage">Notes</label>
+                    <textarea id="policy-coverage" name="coverage" rows="2" maxlength="500"></textarea>
                 </div>
                 <div class="field-row">
                     <div class="field">
@@ -561,6 +590,9 @@
             add_policy: 'Policy added',
             update_policy: 'Policy changed',
             delete_policy: 'Policy deleted',
+            replace_policy: 'Old policy replaced',
+            link_policy_document: 'Document added to policy',
+            dismiss_policy_document: 'Insurance suggestion ignored',
             export_tax_year: 'Tax year exported',
             login: 'Signed in',
             login_failed: 'Wrong password',
@@ -586,6 +618,22 @@
             TRAVEL: 'Travel',
             LIFE: 'Life',
             BUILDING: 'Building',
+            OTHER: 'Other',
+        };
+
+        const SPENDING_LABELS = {
+            GROCERIES: 'Groceries',
+            EATING_OUT: 'Eating out',
+            HOUSING: 'Housing',
+            UTILITIES: 'Power, phone and internet',
+            INSURANCE: 'Insurance',
+            HEALTH: 'Health',
+            TRANSPORT: 'Transport',
+            SHOPPING: 'Shopping',
+            LEISURE: 'Leisure and travel',
+            TAXES: 'Taxes',
+            CARD: 'Credit card bill',
+            CASH: 'Cash',
             OTHER: 'Other',
         };
 
@@ -1173,6 +1221,8 @@
             const data = await res.json();
 
             allDocuments = data.dms.documents;
+            void loadInsurance();
+            void loadSpending();
             document.getElementById('logout-form').classList.toggle('hidden', !data.signedIn);
             const failedScans = document.getElementById('failed-scans');
             failedScans.classList.toggle('hidden', !data.failedScans);
@@ -1210,6 +1260,19 @@
                 cell.appendChild(meta);
                 strip.appendChild(cell);
             }
+
+            document.getElementById('banks').classList.toggle('hidden', data.banks.length === 0);
+            document.getElementById('banks-list').replaceChildren(...data.banks.map((bank) => {
+                const li = el('li', 'check-note', bank.name);
+                if (bank.accounts > 0) li.appendChild(el('small', '', `${bank.accounts} account${bank.accounts === 1 ? '' : 's'} with statements`));
+                else li.appendChild(el('span', 'badge', 'Found in a document'));
+                if (bank.documents.length > 0) {
+                    const links = li.appendChild(el('small', 'mono'));
+                    links.append(...bank.documents.slice(0, 3).flatMap((asn) => [documentLink(asn), ' ']));
+                    if (bank.documents.length > 3) links.append(`and ${bank.documents.length - 3} more`);
+                }
+                return li;
+            }));
 
             renderCategoryStrip(data.categoryCounts, data.toCheck);
             if (activeCategory === 'ALL' && activeQuery === '*' && activeSort === 'newest') {
@@ -1296,9 +1359,163 @@
             return note;
         }
 
+        const asnLabel = (asn) => `ASN-${String(asn).padStart(6, '0')}`;
+
+        function documentLink(asn) {
+            const link = el('a', 'file-link', asnLabel(asn));
+            link.href = `/api/documents/${asn}/file`;
+            link.target = '_blank';
+            link.rel = 'noopener';
+            return link;
+        }
+
+        const SHOWN_ITEMS = 5;
+
+        function coverageList(policy) {
+            const box = el('div', 'coverage');
+            const lines = policy.items.filter((i) => i.covered).map((item) => {
+                const li = el('li', 'check-note', item.name);
+                const amounts = [
+                    item.limitSwiss && `up to ${policy.currency} ${item.limitSwiss}`,
+                    item.deductibleSwiss && `deductible ${policy.currency} ${item.deductibleSwiss}`,
+                ].filter(Boolean);
+                if (amounts.length > 0) li.appendChild(el('small', '', amounts.join(', ')));
+                if (item.toCheck) li.appendChild(el('span', 'badge badge-warn', 'Please check'));
+                return li;
+            });
+            if (lines.length > 0) {
+                box.appendChild(el('ul', 'cover-list')).append(...lines.slice(0, SHOWN_ITEMS));
+                const rest = lines.slice(SHOWN_ITEMS);
+                if (rest.length > 0) {
+                    const more = box.appendChild(document.createElement('details'));
+                    more.appendChild(el('summary', '', `${rest.length} more`));
+                    more.appendChild(el('ul', 'cover-list')).append(...rest);
+                }
+            }
+            const excluded = policy.items.filter((i) => !i.covered).map((i) => i.name);
+            if (excluded.length > 0) {
+                const p = el('p', 'not-insured');
+                p.append(el('strong', '', 'Not insured: '), excluded.join(', '));
+                box.appendChild(p);
+            }
+            if (policy.coverage) box.appendChild(el('p', 'cover-notes', policy.coverage));
+            if (!box.hasChildNodes()) box.textContent = '—';
+            return box;
+        }
+
+        async function decideDocument(asn, policyId) {
+            const res = await api(`/api/insurance/documents/${asn}`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ policyId }),
+            });
+            if (!res.ok) window.alert((await res.json()).error || 'Not saved');
+            await loadInsurance();
+        }
+
+        const premiumText = (p) => [p.currency, p.premiumSwiss, PERIOD_LABELS[p.premiumPeriod]].filter(Boolean).join(' ');
+
+        /** What a newer document changes, for the person who has to confirm it. */
+        function describeRenewal(stored, renewed) {
+            const parts = [
+                ['ends', stored.endDate, renewed.endDate],
+                ['cancel by', stored.cancelBy, renewed.cancelBy],
+                ['premium', stored.premiumSwiss && premiumText(stored), renewed.premiumSwiss && premiumText(renewed)],
+                ['deductible', stored.deductibleSwiss, renewed.deductibleSwiss],
+            ].filter(([, from, to]) => from !== to).map(([label, from, to]) => `${label} ${from || '—'} → ${to || '—'}`);
+            if (JSON.stringify(stored.items) !== JSON.stringify(renewed.items)) parts.push('other coverage lines');
+            return parts.length > 0 ? `Changes: ${parts.join(', ')}.` : 'It changes nothing that is stored.';
+        }
+
+        /** Saving a new policy here does not cancel the old contract. */
+        function describeOldPolicy(old) {
+            const dates = [old.endDate && `runs until ${old.endDate}`, old.cancelBy && `must be cancelled by ${old.cancelBy}`].filter(Boolean).join(' and ');
+            return `${dates ? `Your current policy ${dates}. ` : ''}If the new one replaces it, make sure the current one is cancelled, or you pay twice.`;
+        }
+
+        function suggestionCard(suggestion, policies) {
+            const { asn, role, result, policy, renewed } = suggestion;
+            const stored = policies.find((p) => p.id === suggestion.policyId);
+            const isBill = role === 'BILL';
+            const storedName = stored && [stored.insurer, POLICY_KIND_LABELS[stored.kind], stored.policyNumber].filter(Boolean).join(' · ');
+            const card = el('div', 'suggestion');
+            const text = card.appendChild(el('div', 'suggestion-text'));
+            const buttons = card.appendChild(el('div', 'suggestion-buttons'));
+            const addButton = (label, primary, onClick) => {
+                const btn = el('button', primary ? 'btn btn-sm btn-primary' : 'btn btn-sm', label);
+                btn.type = 'button';
+                btn.setAttribute('aria-label', `${label}: ${asnLabel(asn)}`);
+                btn.addEventListener('click', onClick);
+                buttons.appendChild(btn);
+            };
+            const asNew = () => openPolicy({ ...policy, id: null }, 'Filled in from the document. Check every value, above all the cancellation date.');
+            const update = () => openPolicy({ ...renewed, id: stored.id }, `${describeRenewal(stored, renewed)} Check every value before you save.`);
+            const attach = () => void decideDocument(asn, stored.id);
+
+            const warnings = [];
+            let title;
+            let details;
+            if (!stored) {
+                const covers = policy.items.filter((i) => i.covered).length;
+                const exclusions = policy.items.length - covers;
+                title = isBill ? 'Insurance bill without a policy' : 'New policy found';
+                details = [
+                    policy.insurer,
+                    policy.kind !== 'OTHER' && POLICY_KIND_LABELS[policy.kind],
+                    covers > 0 && `${covers} cover${covers === 1 ? '' : 's'}`,
+                    exclusions > 0 && `${exclusions} exclusion${exclusions === 1 ? '' : 's'}`,
+                    policy.endDate && `ends ${policy.endDate}`,
+                ].filter(Boolean).join(' · ');
+                addButton(isBill ? 'Add policy' : 'Check and save', !isBill, asNew);
+            } else if (isBill) {
+                title = result === 'BILL' ? 'Bill for a policy you have' : 'This may be a bill for a policy you have';
+                details = storedName;
+                if (policy.premiumSwiss && stored.premiumSwiss && (policy.premiumSwiss !== stored.premiumSwiss || policy.currency !== stored.currency)) {
+                    details += `. The bill says ${policy.currency} ${policy.premiumSwiss}, your policy ${premiumText(stored)}.`;
+                }
+                addButton('Add to this policy', true, attach);
+            } else if (result === 'SWITCH') {
+                title = 'Did you change your insurer?';
+                details = `This ${POLICY_KIND_LABELS[policy.kind].toLowerCase()} policy is from ${policy.insurer}. You already have ${storedName}. ${describeOldPolicy(stored)}`;
+                addButton('It replaces the old one', true, () => openPolicy({ ...policy, id: null }, `Saving replaces ${storedName}. ${describeOldPolicy(stored)}`, stored.id));
+                addButton('Keep both', false, asNew);
+            } else if (result === 'SAME') {
+                title = 'Another document for a policy you have';
+                details = `${storedName}. It is not newer than the policy you saved.`;
+                addButton('Add to this policy', true, attach);
+            } else {
+                title = result === 'RENEWAL' ? 'Newer version of a policy you have' : 'This may be a policy you already have';
+                details = `${storedName}. ${describeRenewal(stored, renewed)}`;
+                addButton('Check changes', true, update);
+                if (result === 'MAYBE') addButton('Add as new', false, asNew);
+            }
+            for (const { policyId, kinds, sameKind } of suggestion.overlaps) {
+                const other = policies.find((p) => p.id === policyId);
+                const name = [other.insurer, POLICY_KIND_LABELS[other.kind], other.policyNumber].filter(Boolean).join(' · ');
+                const what = kinds.map((k) => POLICY_KIND_LABELS[k].toLowerCase()).join(', ');
+                warnings.push(`You may be insured twice: ${name} also covers ${what}. ${describeOldPolicy(other)}`);
+                if (result === 'NEW' && sameKind) {
+                    addButton(`Replaces ${other.policyNumber || other.insurer}`, false, () => openPolicy({ ...policy, id: null }, `Saving replaces ${name}. ${describeOldPolicy(other)}`, other.id));
+                }
+            }
+            addButton(stored || isBill ? 'Ignore' : 'Not a policy', false, () => void decideDocument(asn, null));
+            text.append(el('strong', '', title), el('div', '', details), ...warnings.map((w) => el('div', 'suggestion-warning', w)), documentLink(asn));
+            return card;
+        }
+
+        const KIND_STATUS = { FOUND: ['badge badge-pos', 'Found'], ENDED: ['badge badge-warn', 'Ended'], NOT_FOUND: ['badge', 'Not found'] };
+
         async function loadInsurance() {
             const res = await api('/api/insurance');
-            const { policies, yearly } = await res.json();
+            const { policies, yearly, suggestions, overview } = await res.json();
+            document.querySelector('[data-tab="insurance"]').textContent = suggestions.length > 0 ? `Insurance (${suggestions.length})` : 'Insurance';
+            document.getElementById('insurance-suggestions').replaceChildren(...suggestions.map((s) => suggestionCard(s, policies)));
+            document.getElementById('insurance-kinds').replaceChildren(...overview.map(({ kind, status, insurers, insuredTwice }) => {
+                const li = el('li', 'check-note', POLICY_KIND_LABELS[kind]);
+                li.appendChild(insuredTwice ? el('span', 'badge badge-warn', 'Insured twice?') : el('span', ...KIND_STATUS[status]));
+                if (insurers.length > 0) li.appendChild(el('small', '', insurers.join(', ')));
+                return li;
+            }));
             const cost = yearly.map((t) => `${t.currency} ${t.amountSwiss} per year`);
             document.getElementById('insurance-summary').textContent =
                 [`${policies.length} polic${policies.length === 1 ? 'y' : 'ies'}`, ...cost].join(' · ');
@@ -1314,7 +1531,7 @@
                 if (policy.policyNumber) insurerTh.appendChild(el('small', 'mono', policy.policyNumber));
                 tr.appendChild(insurerTh);
                 tr.appendChild(el('td', '', POLICY_KIND_LABELS[policy.kind], 'Type'));
-                tr.appendChild(el('td', 'coverage', policy.coverage || '—', 'Covers'));
+                tr.appendChild(el('td', '', undefined, 'Covers')).appendChild(coverageList(policy));
                 tr.appendChild(el('td', 'num', policy.deductibleSwiss ? `${policy.currency} ${policy.deductibleSwiss}` : '—', 'Deductible'));
                 const premiumTd = el('td', 'num', undefined, 'Premium');
                 const premium = el('div', 'check-note', policy.premiumSwiss ? `${policy.currency} ${policy.premiumSwiss}` : '—');
@@ -1322,23 +1539,75 @@
                 premiumTd.appendChild(premium);
                 tr.appendChild(premiumTd);
                 tr.appendChild(el('td', '', undefined, 'Cancel by')).appendChild(cancelByNote(policy));
-                const docTd = el('td', 'mono', policy.docAsn ? undefined : '—', 'Document');
-                if (policy.docAsn) {
-                    const link = el('a', 'file-link', `ASN-${String(policy.docAsn).padStart(6, '0')}`);
-                    link.href = `/api/documents/${policy.docAsn}/file`;
-                    link.target = '_blank';
-                    link.rel = 'noopener';
-                    docTd.appendChild(link);
-                }
-                tr.appendChild(docTd);
+                const docs = [policy.docAsn, ...policy.otherDocs].filter(Boolean);
+                const docTd = tr.appendChild(el('td', 'mono', docs.length > 0 ? undefined : '—', 'Document'));
+                if (docs.length > 0) docTd.appendChild(el('div', 'doc-links')).append(...docs.map(documentLink));
                 const editBtn = el('button', 'btn btn-sm', 'Edit');
                 editBtn.type = 'button';
                 editBtn.setAttribute('aria-label', `Edit ${policy.insurer}, ${POLICY_KIND_LABELS[policy.kind]}`);
                 editBtn.addEventListener('click', () => openPolicy(policy));
-                tr.appendChild(el('td', '', undefined, 'Action')).appendChild(editBtn);
+                tr.appendChild(el('td', 'edit-cell', undefined, 'Action')).appendChild(editBtn);
                 tbody.appendChild(tr);
             }
         }
+
+        const spendingMonth = document.getElementById('spending-month');
+        let spendingMonths = [];
+
+        /** Small differences happen every month and say nothing. */
+        function habitBadge({ amount, average }) {
+            if (average === null || Number(average) === 0) return null;
+            const more = Number(amount) - Number(average);
+            if (Math.abs(more) < 20 || Math.abs(more) < Number(average) * 0.2) return null;
+            return el('span', more > 0 ? 'badge badge-warn' : 'badge', more > 0 ? 'More than usual' : 'Less than usual');
+        }
+
+        function spendingRow(row, currency, largest) {
+            const line = el('details', 'spend-row');
+            const summary = line.appendChild(document.createElement('summary'));
+            const name = summary.appendChild(el('span', 'spend-name', SPENDING_LABELS[row.category]));
+            const badge = habitBadge(row);
+            if (badge) name.append(' ', badge);
+            summary.appendChild(el('span', 'spend-amount', `${currency} ${row.amountSwiss}`));
+            const bar = summary.appendChild(el('span', 'spend-bar'));
+            bar.style.width = `${largest > 0 ? (Number(row.amount) / largest) * 100 : 0}%`;
+            summary.appendChild(el('small', 'spend-average', row.averageSwiss === null ? 'First month' : Number(row.average) === 0 ? 'Nothing in the months before' : `Months before: ${currency} ${row.averageSwiss} on average`));
+            const list = line.appendChild(el('ul', 'spend-payments'));
+            for (const payment of row.payments) {
+                const li = list.appendChild(document.createElement('li'));
+                li.append(el('span', 'mono', payment.date), el('span', '', payment.name || '—'), el('span', 'num', payment.amountSwiss));
+            }
+            if (row.payments.length === 0) list.appendChild(el('li', '', 'No payments this month'));
+            return line;
+        }
+
+        function showSpending() {
+            const month = spendingMonths.find((m) => `${m.currency} ${m.month}` === spendingMonth.value);
+            for (const id of ['spending-month', 'spending-note']) document.getElementById(id).classList.toggle('hidden', !month);
+            document.getElementById('spending-empty').classList.toggle('hidden', Boolean(month));
+            document.getElementById('spending-summary').textContent = month
+                ? [
+                    `${month.currency} ${month.outSwiss} out`,
+                    `${month.currency} ${month.inSwiss} in`,
+                    month.transfers > 0 && `${month.transfers} transfer${month.transfers === 1 ? '' : 's'} between your accounts left out`,
+                ].filter(Boolean).join(' · ')
+                : '';
+            const largest = month ? Math.max(0, ...month.categories.map((c) => Number(c.amount))) : 0;
+            document.getElementById('spending-list').replaceChildren(...(month ? month.categories.map((c) => spendingRow(c, month.currency, largest)) : []));
+        }
+
+        async function loadSpending() {
+            const chosen = spendingMonth.value;
+            spendingMonths = (await (await api('/api/spending')).json()).months;
+            const currencies = new Set(spendingMonths.map((m) => m.currency));
+            spendingMonth.replaceChildren(...spendingMonths.map((m) => {
+                const label = new Date(`${m.month}-01T12:00:00`).toLocaleDateString('en-GB', { month: 'long', year: 'numeric' });
+                return new Option(currencies.size > 1 ? `${label} · ${m.currency}` : label, `${m.currency} ${m.month}`);
+            }));
+            if (spendingMonths.some((m) => `${m.currency} ${m.month}` === chosen)) spendingMonth.value = chosen;
+            showSpending();
+        }
+        spendingMonth.addEventListener('change', showSpending);
 
         const policyDialog = document.getElementById('policy-dialog');
         const policyForm = document.getElementById('policy-form');
@@ -1349,7 +1618,60 @@
         let editedPolicyId = null;
         /** What was filled in from a document. Values the user typed are never replaced. */
         let filledIn = {};
+        let filledItems = '[]';
+        let replacedPolicyId = null;
         let suggestionRequest = 0;
+
+        const itemLines = document.getElementById('policy-items');
+
+        function addItemLine(item = {}) {
+            const line = itemLines.appendChild(el('div', 'item-line'));
+            const input = (part, label, value, placeholder = label) => {
+                const field = el('input', `item-${part}`);
+                field.type = 'text';
+                field.dataset.part = part;
+                field.maxLength = part === 'name' ? 100 : 15;
+                if (part !== 'name') field.inputMode = 'decimal';
+                field.placeholder = placeholder;
+                field.setAttribute('aria-label', label);
+                field.value = value ?? '';
+                return field;
+            };
+            const covered = el('select', 'item-covered');
+            covered.dataset.part = 'covered';
+            covered.setAttribute('aria-label', 'Covered or excluded');
+            covered.append(new Option('Covered', 'yes'), new Option('Excluded', 'no'));
+            covered.value = item.covered === false ? 'no' : 'yes';
+            const remove = el('button', 'btn btn-sm item-remove', '×');
+            remove.type = 'button';
+            remove.setAttribute('aria-label', 'Remove line');
+            remove.addEventListener('click', () => {
+                line.remove();
+                document.getElementById('add-item-btn').focus();
+            });
+            line.append(
+                input('name', 'Name', item.name, 'e.g. Theft'),
+                covered,
+                input('limit', 'Insured up to', item.limit, 'Up to'),
+                input('deductible', 'Deductible', item.deductible),
+                remove,
+            );
+            return line;
+        }
+
+        function readItemLines() {
+            return Array.from(itemLines.children, (line) => {
+                const part = (name) => line.querySelector(`[data-part="${name}"]`).value.trim();
+                return { name: part('name'), covered: part('covered') === 'yes', limit: part('limit'), deductible: part('deductible') };
+            }).filter((i) => i.name || i.limit || i.deductible);
+        }
+
+        function showItemLines(items) {
+            itemLines.replaceChildren();
+            for (const item of items) addItemLine(item);
+        }
+
+        document.getElementById('add-item-btn').addEventListener('click', () => addItemLine().querySelector('input').focus());
 
         document.getElementById('policy-kind').append(...Object.entries(POLICY_KIND_LABELS).map(([v, label]) => new Option(label, v)));
         document.getElementById('policy-period').append(new Option('—', ''), ...Object.entries(PERIOD_LABELS).map(([v, label]) => new Option(label, v)));
@@ -1367,22 +1689,26 @@
             });
         }
 
-        function openPolicy(policy) {
+        function openPolicy(policy, status = '', replaces = null) {
             policyForm.reset();
+            replacedPolicyId = replaces;
             editedPolicyId = policy ? policy.id : null;
             filledIn = { kind: 'OTHER', currency: 'CHF' };
             suggestionRequest += 1;
             savePolicyBtn.disabled = false;
-            policyStatus.textContent = '';
+            policyStatus.textContent = status;
             policyDoc.replaceChildren(new Option('None', ''), ...documentOptions());
             policyDoc.value = policy && policy.docAsn ? String(policy.docAsn) : '';
+            if (policyDoc.selectedIndex < 0) policyDoc.append(new Option(asnLabel(policy.docAsn), policy.docAsn, true, true));
+            showItemLines(policy ? policy.items : []);
+            filledItems = '[]';
             document.getElementById('policy-kind').value = 'OTHER';
             if (policy) {
                 filledIn = {};
                 for (const input of policyFields) input.value = policy[input.name] ?? '';
             }
-            document.getElementById('policy-dialog-title').textContent = policy ? 'Edit Policy' : 'Add Policy';
-            document.getElementById('delete-policy-btn').classList.toggle('hidden', !policy);
+            document.getElementById('policy-dialog-title').textContent = editedPolicyId ? 'Edit Policy' : 'Add Policy';
+            document.getElementById('delete-policy-btn').classList.toggle('hidden', !editedPolicyId);
             policyDialog.showModal();
         }
 
@@ -1404,6 +1730,10 @@
                     if (input.value !== '' && input.value !== filledIn[input.name]) continue;
                     input.value = data.suggestion[input.name] ?? '';
                     filledIn[input.name] = input.value;
+                }
+                if (JSON.stringify(readItemLines()) === filledItems) {
+                    showItemLines(data.suggestion.items);
+                    filledItems = JSON.stringify(readItemLines());
                 }
                 policyStatus.textContent = 'Filled in from the document. Check every value, above all the cancellation date.';
             } catch (err) {
@@ -1437,7 +1767,12 @@
         policyForm.addEventListener('submit', (ev) => {
             ev.preventDefault();
             const values = Object.fromEntries(policyFields.map((input) => [input.name, input.value]));
-            void sendPolicy(editedPolicyId ? 'PUT' : 'POST', { ...values, docAsn: policyDoc.value ? Number(policyDoc.value) : null });
+            void sendPolicy(editedPolicyId ? 'PUT' : 'POST', {
+                ...values,
+                items: readItemLines(),
+                ...(replacedPolicyId ? { replaces: replacedPolicyId } : {}),
+                docAsn: policyDoc.value ? Number(policyDoc.value) : null,
+            });
         });
         document.getElementById('add-policy-btn').addEventListener('click', () => openPolicy(null));
         document.getElementById('close-policy-btn').addEventListener('click', () => policyDialog.close());
@@ -1468,6 +1803,9 @@
             if (action === 'export_tax_year') return String(d.year);
             if (action === 'seed_fixtures') return `${d.statements} statements, ${d.documents} documents`;
             if (action === 'scan_failed') return `${d.filename}: ${d.reason}`;
+            if (action === 'replace_policy') return [d.insurer, d.policyNumber, d.endDate && `ends ${d.endDate}`].filter(Boolean).join(' · ');
+            if (action === 'link_policy_document') return `Document ${d.asn} · ${d.insurer}`;
+            if (action === 'dismiss_policy_document') return `Document ${d.asn}`;
             return d.insurer || d.text || '—';
         }
 
@@ -1522,7 +1860,6 @@
         document.querySelector('[data-tab="history"]').addEventListener('click', () => void loadHistory());
 
         loadOverview();
-        loadInsurance();
         loadHistory();
     </script>
 </body>
