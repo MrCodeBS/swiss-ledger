@@ -598,7 +598,7 @@
             UID: 'company number',
             INVOICE_NUMBER: 'invoice number',
             VAT: 'VAT',
-            DATES: 'dates',
+            DATES: 'invoice date or due date',
             QR: 'QR code',
         };
 
@@ -606,7 +606,7 @@
             const name = check.registerName;
             if (check.registerStatus === 'MATCH') return `Zefix: ${name}`;
             if (check.registerStatus === 'NAME_DIFFERS') return `Zefix lists this number as ${name}`;
-            if (check.registerStatus === 'NOT_FOUND') return 'Company number is not in Zefix';
+            if (check.registerStatus === 'NOT_FOUND') return 'Company number is not in Zefix. Public offices and VAT groups often are not.';
             if (check.registerStatus === 'UNAVAILABLE') return 'Zefix could not be reached';
             return '';
         }
@@ -1320,7 +1320,7 @@
             const vetoes = data.triage.filter((t) => t.decision === 'NOT_PAY').length;
             const approved = data.triage.length - vetoes;
             document.getElementById('kpi-vetoes').textContent = `${vetoes} on hold`;
-            document.getElementById('kpi-approved-note').textContent = `${approved} approved`;
+            document.getElementById('kpi-approved-note').textContent = `${approved} without errors`;
 
             const yearSelect = document.getElementById('export-year');
             const chosenYear = yearSelect.value;
@@ -1379,15 +1379,18 @@
             triageBody.innerHTML = '';
             for (const item of data.triage) {
                 const tr = document.createElement('tr');
-                const invTh = el('th', 'mono', item.invoiceId);
+                const invTh = el('th', 'check-note');
+                invTh.appendChild(el('span', 'mono', item.invoiceId));
                 invTh.scope = 'row';
+                if (item.sender) invTh.appendChild(el('small', '', item.sender));
                 tr.appendChild(invTh);
                 const decTd = el('td', '', undefined, 'Status');
                 const isOk = item.decision === 'PAY';
-                decTd.appendChild(el('span', isOk ? 'badge badge-pos' : 'badge badge-neg', isOk ? 'Approved' : 'Hold'));
+                const partly = isOk && !item.complete;
+                decTd.appendChild(el('span', partly ? 'badge' : isOk ? 'badge badge-pos' : 'badge badge-neg', partly ? 'Partly checked' : isOk ? 'Approved' : 'Hold'));
                 tr.appendChild(decTd);
                 const noteTd = el('td', '', undefined, 'Note');
-                const note = el('div', 'check-note', REASON_LABELS[item.reason] || item.reason);
+                const note = el('div', 'check-note', partly ? 'Look at this one yourself' : REASON_LABELS[item.reason] || item.reason);
                 const missing = item.unchecked.map((f) => UNCHECKED_LABELS[f] || f).join(', ');
                 for (const detail of [registerNote(item), missing && `Could not check: ${missing}`]) {
                     if (detail) note.appendChild(el('small', '', detail));
@@ -1545,6 +1548,7 @@
                 const exclusions = policy.items.length - covers;
                 title = isBill ? 'Insurance bill without a policy' : 'New policy found';
                 details = [
+                    suggestion.person,
                     policy.insurer,
                     policy.kind !== 'OTHER' && POLICY_KIND_LABELS[policy.kind],
                     covers > 0 && `${covers} cover${covers === 1 ? '' : 's'}`,
@@ -1588,10 +1592,12 @@
                 }
             }
             if (!isBill && suggestion.policies > 1) {
-                warnings.push(`This document holds ${suggestion.policies} policies. Only one is filled in here. Use Add Policy for the others.`);
+                if (stored && suggestion.person) details = `For ${suggestion.person}. ${details}`;
             }
-            addButton(stored || isBill ? 'Ignore' : 'Not a policy', false, () => void decideDocument(asn, null));
-            text.append(el('strong', '', title), el('div', '', details), ...warnings.map((w) => el('div', 'suggestion-warning', w)), documentLink(asn));
+            addButton(suggestion.policies > 1 ? 'Ignore document' : stored || isBill ? 'Ignore' : 'Not a policy', false, () => void decideDocument(asn, null));
+            text.append(el('strong', '', title), el('div', '', details));
+            if (!isBill && suggestion.policies > 1) text.append(el('div', '', `One of ${suggestion.policies} policies in this document. Each one is saved on its own.`));
+            text.append(...warnings.map((w) => el('div', 'suggestion-warning', w)), documentLink(asn));
             return card;
         }
 
@@ -1621,6 +1627,7 @@
                 const insurerTh = el('th', 'check-note', policy.insurer);
                 insurerTh.scope = 'row';
                 insurerTh.appendChild(el('small', '', POLICY_KIND_LABELS[policy.kind]));
+                if (policy.person) insurerTh.appendChild(el('small', '', policy.person));
                 if (policy.policyNumber) insurerTh.appendChild(el('small', 'mono', policy.policyNumber));
                 tr.appendChild(insurerTh);
                 tr.appendChild(el('td', '', undefined, 'Covers')).appendChild(coverageList(policy));
@@ -1922,7 +1929,7 @@
             policyStatus.textContent = 'Reading the document...';
             savePolicyBtn.disabled = true;
             try {
-                const res = await api(`/api/insurance/suggestion/${policyDoc.value}`);
+                const res = await api(`/api/insurance/suggestion/${policyDoc.value}${editedPolicyId ? `?policy=${editedPolicyId}` : ''}`);
                 const data = await res.json();
                 if (request !== suggestionRequest) return;
                 if (!res.ok) throw new Error(data.error);
@@ -1935,7 +1942,8 @@
                     showItemLines(data.suggestion.items);
                     filledItems = JSON.stringify(readItemLines());
                 }
-                policyStatus.textContent = 'Filled in from the document. Check every value, above all the cancellation date.';
+                const which = data.policies > 1 ? `This is one of ${data.policies} policies in the document${data.person ? `, for ${data.person}` : ''}. ` : '';
+                policyStatus.textContent = `${which}Filled in from the document. Check every value, above all the cancellation date.`;
             } catch (err) {
                 if (request !== suggestionRequest) return;
                 policyStatus.textContent = err instanceof Error ? err.message : 'The document could not be read';

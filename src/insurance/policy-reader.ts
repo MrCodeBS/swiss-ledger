@@ -2,7 +2,7 @@ import { amountOnLine, findDate } from '../dms/classifier.ts';
 import { lastDayOfNoticeWithCobol } from '../cobol/insurance.ts';
 import type { Currency } from '../domain/types.ts';
 import { PREMIUM_HEAD, readCoverage } from './coverage-reader.ts';
-import { healthDeadlines, readNotes } from './notes.ts';
+import { healthDeadlines, INSURED, readNotes } from './notes.ts';
 import type { InsurancePolicy, PolicyKind, PremiumPeriod } from './policy.ts';
 
 /** Values found in a policy document. Anything unclear stays null for the user to fill in. */
@@ -168,10 +168,42 @@ export function hasPolicyTitle(text: string): boolean {
     return lines.slice(0, 15).some((l) => CLEAR_TITLE.test(l)) || lines.some((l) => l.length <= 60 && POLICY_HEADING.test(l));
 }
 
-/** How many policies a document holds. Insurers send those of a family together. */
-export function countPolicies(text: string): number {
-    const numbers = linesOf(cleanText(text)).filter((l) => /^policen?[-\s]*(?:nr|nummer)/i.test(l)).flatMap((l) => NUMBER_LABEL.exec(l)?.[1].replace(/\D/g, '') ?? []);
-    return Math.max(1, new Set(numbers).size);
+const NUMBER_LINE = /^policen?[-\s]*(?:nr|nummer)/i;
+/** "Anna Muster, 8000 Zürich". The insured person is the first one after the number. */
+const PERSON_LINE = /^(\p{Lu}[\p{L}.'’ -]{2,60}), \d{4} \p{Lu}/u;
+
+/** The lines of each policy in a document. A page with a known number belongs to the same policy. */
+function splitPolicies(lines: readonly string[]): string[][] {
+    const parts = new Map<string, string[]>();
+    let current: string[] = [];
+    lines.forEach((line, i) => {
+        const number = NUMBER_LINE.test(line) ? NUMBER_LABEL.exec(line)?.[1].replace(/\D/g, '') : undefined;
+        if (number) {
+            const known = parts.get(number);
+            // The heading is printed above the number.
+            const heading = POLICY_HEADING.test(lines[i - 1] ?? '') ? [lines[i - 1]] : [];
+            if (known !== current) {
+                if (heading.length > 0) current.pop();
+                current = known ?? [];
+                current.push(...heading);
+                parts.set(number, current);
+            }
+        }
+        current.push(line);
+    });
+    return [...parts.values()];
+}
+
+/** Every policy in a document. Insurers send those of a family together. */
+export function readPolicies(text: string): PolicySuggestion[] {
+    const parts = documentRole(text) === 'POLICY' ? splitPolicies(linesOf(cleanText(text))) : [];
+    if (parts.length < 2) return [readPolicy(text)];
+    return parts.map((lines) => {
+        const policy = readPolicy(lines.join('\n'));
+        const person = lines.map((l) => PERSON_LINE.exec(l)?.[1]).find(Boolean);
+        const coverage = [person && `${INSURED}${person}`, policy.coverage].filter(Boolean).join('\n').slice(0, MAX_COVERAGE_CHARS);
+        return { ...policy, coverage: coverage || null };
+    });
 }
 
 export function readPolicy(text: string): PolicySuggestion {

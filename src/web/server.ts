@@ -21,7 +21,7 @@ import type { DocumentSort, StoredInvoiceCheck, VaultRepository } from '../db/re
 import { writeSortedArchiveCopy } from '../dms/archive-copy.ts';
 import { buildSortedArchivePath, classifyAndExtractDocument, cleanFilenameStem, isValidIsoDate } from '../dms/classifier.ts';
 import { readDocumentText } from '../dms/qr-image-reader.ts';
-import { checkInvoiceDocument } from '../dms/invoice-check.ts';
+import { checkInvoiceDocument, currentInvoiceChecks, isFullyChecked } from '../dms/invoice-check.ts';
 import { createScanFolder, UnreadableScan } from '../dms/scan-folder.ts';
 import { foldAscii } from '../dms/classification-rules.ts';
 import { BILL_STATUSES, type BillStatus, DMS_DOC_TYPES, type DmsDocType, type DmsDocument, type GuessedField } from '../dms/vault.ts';
@@ -34,9 +34,9 @@ import { localDate } from '../domain/local-date.ts';
 import { bankFromIban } from '../domain/swiss-banks.ts';
 import { normalizeIban } from '../domain/swiss-validators.ts';
 import type { BankId, Currency } from '../domain/types.ts';
-import { findOverlaps, insuranceOverview } from '../insurance/overview.ts';
+import { findOverlaps, insuranceOverview, insuredPerson } from '../insurance/overview.ts';
 import { type InsurancePolicy, itemsToText, parsePolicyForm, type PolicyForm } from '../insurance/policy.ts';
-import { countPolicies, documentRole, hasPolicyTitle, type PolicySuggestion, readPolicy } from '../insurance/policy-reader.ts';
+import { documentRole, hasPolicyTitle, type PolicySuggestion, readPolicies } from '../insurance/policy-reader.ts';
 import { type PolicyKey, renewPolicy } from '../insurance/renewals.ts';
 import { createAuth, isLoopbackHost } from './auth.ts';
 
@@ -610,7 +610,7 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
     }
 
     // The text of a document never changes, so each one is read once.
-    const readInsuranceDocs = new Map<number, { role: 'POLICY' | 'BILL' | 'OTHER'; titled: boolean; policies: number; read: PolicySuggestion }>();
+    const readInsuranceDocs = new Map<number, { role: 'POLICY' | 'BILL' | 'OTHER'; titled: boolean; policies: PolicySuggestion[] }>();
 
     async function documentsWithText() {
         const { documents } = await repo.searchDocuments('');
@@ -622,26 +622,43 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
         if (known) return known;
         const text = await repo.getDocumentText(asn);
         if (!text) return null;
-        const result = { role: documentRole(text), titled: hasPolicyTitle(text), policies: countPolicies(text), read: readPolicy(text) };
+        const result = { role: documentRole(text), titled: hasPolicyTitle(text), policies: readPolicies(text) };
         readInsuranceDocs.set(asn, result);
         return result;
     }
 
     /** Policies and insurance bills nobody decided about yet, with the policy they seem to belong to. */
-    async function suggestPolicies(policies: readonly InsurancePolicy[], documents: readonly DmsDocument[], decided: ReadonlySet<number>) {
+    async function suggestPolicies(
+        policies: readonly InsurancePolicy[],
+        documents: readonly DmsDocument[],
+        links: ReadonlyArray<{ asn: number; policyId: string | null }>,
+    ) {
+        const linkedTo = new Map(links.map((l) => [l.asn, l.policyId]));
         const found: Array<{ role: 'POLICY' | 'BILL'; policy: InsurancePolicy; count: number; date: string }> = [];
         const dates = new Map(documents.map((d) => [d.asn, d.date]));
         for (const doc of documents) {
-            if (decided.has(doc.asn)) continue;
+            const used = linkedTo.has(doc.asn) || policies.some((p) => p.docAsn === doc.asn);
+            if (linkedTo.get(doc.asn) === null) continue;
             const result = await readInsuranceDoc(doc.asn);
             if (!result || result.role === 'OTHER') continue;
             if (doc.docType !== 'INSURANCE' && !(result.role === 'POLICY' && result.titled)) continue;
-            found.push({ role: result.role, policy: { ...result.read, id: '', docAsn: doc.asn, insurer: doc.correspondent }, count: result.policies, date: doc.date });
+            const count = result.policies.length;
+            if (used && count === 1) continue;
+            const read = result.policies.map((p) => ({ ...p, id: '', docAsn: doc.asn, insurer: doc.correspondent }));
+            for (const policy of read) {
+                const saved = findSaved(policies, policy);
+                if (saved && (saved.docAsn === doc.asn || linkedTo.get(doc.asn) === saved.id)) continue;
+                found.push({ role: result.role, policy, count, date: doc.date });
+            }
         }
         const { matches } = matchDocumentsWithCobol(policies.map(policyKey), found.map(({ role, policy }, i) => ({ ...policyKey(policy, i), role })));
         return found.map(({ role, policy, count, date }, i) => {
-            const { result: matched, policy: no } = matches[i];
-            const stored = no === null ? null : policies[no - 1];
+            const match = matches[i];
+            const alike = match.policy === null ? null : policies[match.policy - 1];
+            // Two policies from one document are for two people, not a change of insurer.
+            const sibling = match.result === 'SWITCH' && alike?.docAsn === policy.docAsn;
+            const stored = sibling ? null : alike;
+            const matched = sibling ? 'NEW' : match.result;
             // An older document cannot replace the policy that was saved from a newer one.
             const result = matched === 'SWITCH' && date < (dates.get(stored?.docAsn ?? 0) ?? '') ? 'EARLIER' : matched;
             return {
@@ -649,6 +666,7 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
                 role,
                 result,
                 policies: count,
+                person: insuredPerson(policy),
                 policyId: stored?.id ?? null,
                 policy: serializePolicy(policy),
                 /** The stored policy with the changes from this document. */
@@ -804,7 +822,7 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
                 const categoryCounts = await repo.listCategoryCounts();
                 const emptyTexts = await repo.listEmptyTexts();
                 const links = await repo.listLinks();
-                const triage = await repo.listInvoiceDecisions();
+                const triage = currentInvoiceChecks(await repo.listInvoiceDecisions(), search.documents);
 
                 const bankDocs = [];
                 for (const { asn, docType, correspondent } of search.documents) {
@@ -846,7 +864,7 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
                         documents: search.documents.map((d) => ({ ...serializeDocument(d), noText: emptyTexts.has(d.asn) })),
                     },
                     matches: links,
-                    triage: triage.map(serializeCheck),
+                    triage: triage.map((c) => ({ ...serializeCheck(c), sender: c.sender })),
                 });
                 return;
             }
@@ -1202,13 +1220,13 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
                 const { documents } = await repo.searchDocuments('');
                 const archived = new Set(documents.map((d) => d.asn));
                 const links = await repo.listPolicyDocuments();
-                const decided = new Set([...links.map((l) => l.asn), ...policies.flatMap((p) => p.docAsn ?? [])]);
                 sendJson(res, 200, {
                     policies: policies.map((p) => ({
                         ...serializePolicy(p),
+                        person: insuredPerson(p),
                         otherDocs: links.filter((l) => l.policyId === p.id && l.asn !== p.docAsn && archived.has(l.asn)).map((l) => l.asn),
                     })),
-                    suggestions: await suggestPolicies(policies, documents, decided),
+                    suggestions: await suggestPolicies(policies, documents, links),
                     overview: insuranceOverview(policies, localDate()),
                     yearly: yearlyPremiumsWithCobol(policies).totals.map((t) => ({ currency: t.currency, amountSwiss: formatSwissMinor(t.amountMinor) })),
                 });
@@ -1237,9 +1255,12 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
                     return;
                 }
                 const text = await readDocumentText(readFileSync(doc.sourceFile), basename(doc.sourceFile));
-                sendJson(res, 200, {
-                    suggestion: serializePolicy({ ...readPolicy(text), id: '', docAsn: doc.asn, insurer: doc.correspondent }),
-                });
+                const read = readPolicies(text).map((p) => ({ ...p, id: '', docAsn: doc.asn, insurer: doc.correspondent }));
+                const policies = await repo.listPolicies();
+                // The policy that is being edited, or else the first one that is not saved yet.
+                const edited = policies.find((p) => p.id === url.searchParams.get('policy'));
+                const suggestion = (edited && read.find((p) => findSaved([edited], p))) ?? read.find((p) => !findSaved(policies, p)) ?? read[0];
+                sendJson(res, 200, { suggestion: serializePolicy(suggestion), policies: read.length, person: insuredPerson(suggestion) });
                 return;
             }
 
@@ -1355,6 +1376,7 @@ function serializeCheck(c: StoredInvoiceCheck) {
         unchecked: c.unchecked,
         registerStatus: c.registerStatus,
         registerName: c.registerName,
+        complete: isFullyChecked(c),
     };
 }
 
@@ -1380,6 +1402,12 @@ function policyKey(p: InsurancePolicy, index: number): PolicyKey {
         kind: p.kind,
         endDate: p.endDate ?? '',
     };
+}
+
+/** The stored policy with the same number. */
+function findSaved(policies: readonly InsurancePolicy[], policy: InsurancePolicy): InsurancePolicy | undefined {
+    const { number } = policyKey(policy, 0);
+    return number === '' ? undefined : policies.find((p) => policyKey(p, 0).number === number);
 }
 
 function serializePolicy(p: InsurancePolicy) {

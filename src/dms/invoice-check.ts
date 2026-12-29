@@ -21,6 +21,21 @@ export function needsInvoiceCheck(doc: DmsDocument, invoiceNumberFound: boolean)
     return Boolean(doc.qrrReference) || (invoiceNumberFound && Boolean(doc.iban));
 }
 
+/** The checks to show. The category may have been corrected later, or the document thrown away. */
+export function currentInvoiceChecks(checks: readonly StoredInvoiceCheck[], documents: readonly DmsDocument[]): Array<StoredInvoiceCheck & { sender: string | null }> {
+    const byId = new Map(documents.map((d) => [invoiceIdFor(d.asn), d]));
+    return checks.flatMap((check) => {
+        const doc = byId.get(check.invoiceId);
+        if (!doc && /^ASN-\d+$/.test(check.invoiceId)) return [];
+        return doc && NEVER_AN_INVOICE.has(doc.docType) ? [] : [{ ...check, sender: doc?.correspondent ?? null }];
+    });
+}
+
+/** Most bills have no QR code that could be read, and the printed text is checked anyway. */
+export function isFullyChecked(check: StoredInvoiceCheck): boolean {
+    return check.unchecked.every((field) => field === 'QR') && check.registerStatus !== 'NOT_FOUND' && check.registerStatus !== 'UNAVAILABLE';
+}
+
 /** Approved invoices that share a reference, or a number from the same sender. */
 async function findApprovedTwins(
     repo: VaultRepository,
