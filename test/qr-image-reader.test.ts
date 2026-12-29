@@ -2,11 +2,12 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { prepareZXingModule, writeBarcode } from 'zxing-wasm/writer';
 import { classifyAndExtractDocument } from '../src/dms/classifier.ts';
 import { findEmbeddedQrBillPayload } from '../src/dms/extractor.ts';
 import { readInvoice } from '../src/dms/invoice-extractor.ts';
 import { parseSwissQrBillPayload } from '../src/dms/qr-bill-parser.ts';
-import { countPixels, readDocumentText } from '../src/dms/qr-image-reader.ts';
+import { countPixels, readDocumentText, readQrBillFromImage } from '../src/dms/qr-image-reader.ts';
 import type { DmsDocument } from '../src/dms/vault.ts';
 
 const photo = readFileSync('test/files/qr-invoice.jpg');
@@ -46,6 +47,27 @@ test('reads the QR-bill on the second page of a PDF', { skip: !hasPdfTools && 'p
     assert.equal(invoice.totalMinor, invoice.qrTotalMinor);
     assert.equal(invoice.iban, invoice.qrIban);
     assert.ok(!unchecked.includes('QR'));
+});
+
+test('reads a QR-bill from an uncompressed page', async () => {
+    const payload = findEmbeddedQrBillPayload(await readDocumentText(photo, 'a.jpg')) ?? '';
+    const wasm = readFileSync('node_modules/zxing-wasm/dist/writer/zxing_writer.wasm');
+    await prepareZXingModule({ overrides: { wasmBinary: new Uint8Array(wasm).buffer }, fireImmediately: true });
+    const { symbol } = await writeBarcode(new Uint8Array(Buffer.from(payload)), { format: 'QRCode' });
+    // Four pixels per square, with a white border.
+    const side = (symbol.width + 8) * 4;
+    const pixels = Buffer.alloc(side * side, 255);
+    for (let i = 0; i < pixels.length; i += 1) {
+        const x = Math.floor((i % side) / 4) - 4;
+        const y = Math.floor(i / side / 4) - 4;
+        if (x >= 0 && y >= 0 && x < symbol.width && y < symbol.height) pixels[i] = symbol.data[y * symbol.width + x];
+    }
+    const page = Buffer.concat([Buffer.from(`P5\n${side} ${side}\n255\n`), pixels]);
+
+    assert.equal(countPixels(page), side * side);
+    checkSampleBill((await readQrBillFromImage(page)) ?? '');
+    assert.equal(await readQrBillFromImage(page.subarray(0, 500)), null);
+    assert.equal(countPixels(Buffer.from('P5\n60000 60000\n255\n')), 3_600_000_000);
 });
 
 test('damaged, oversized and mislabelled images are skipped without an error', async () => {

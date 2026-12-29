@@ -9,6 +9,8 @@ const PAGES = 4;
 execFileSync('pdftoppm', ['-f', '1', '-l', '1', '-singlefile', '-scale-to', '2652', source, '/tmp/scan-page']);
 const ppm = readFileSync('/tmp/scan-page.ppm');
 const [header, width, height] = /^P6\s+(\d+)\s+(\d+)\s+255\s/.exec(ppm.toString('latin1', 0, 64));
+// A photo of paper is never one even colour, and that is what makes it slow to compress.
+for (let i = header.length; i < ppm.length; i += 1) ppm[i] = Math.max(0, ppm[i] - Math.floor(Math.random() * 16));
 // Phones store photos of paper almost uncompressed.
 const picture = deflateSync(ppm.subarray(header.length), { level: 0 });
 
