@@ -367,4 +367,32 @@ END|3' 0
 check_balance 'ROW|x|1.00' 'ERROR|AMOUNT' 8
 check_balance 'ROW|1.00' 'ERROR|BALANCE' 8
 
+# Running costs: regular payments, and what they add up to.
+check_costs() {
+    local got rc=0
+    got="$(printf '%s\n' "$1" | "$BIN_DIR/running_costs")" || rc=$?
+    [ "$got" = "$2" ] && [ "$rc" -eq "$3" ] || { echo "Running costs: expected RC=$3 and $2, got RC=$rc and $got" >&2; exit 1; }
+}
+check_costs 'ASOF|2026-12-29
+PAY|1|2026-10-01|18.90
+PAY|1|2026-11-02|18.90
+PAY|1|2026-12-01|20.90
+PAY|2|2026-11-01|50.00
+PAY|2|2026-12-01|50.00
+PAY|3|2025-03-03|185.00
+PAY|3|2026-03-02|185.00' 'COST|1|MONTH|Y|20.90|250.80
+COST|3|YEAR|N|185.00|185.00
+END|8' 0
+check_costs 'FIXED|CHF|MONTH|18.90
+FIXED|EUR|YEAR|10.00
+FIXED|CHF|YEAR|185.00' 'TOTAL|CHF|34.32|411.80
+TOTAL|EUR|0.83|10.00
+END|3' 0
+check_costs 'PAY|1|2026-10-01|18.90' 'ERROR|ASOF' 8
+check_costs 'ASOF|2026-02-30' 'ERROR|DATE' 8
+check_costs 'ASOF|2026-12-29
+PAY|1|2026-10-02|1.00
+PAY|1|2026-10-01|1.00' 'ERROR|ORDER' 8
+check_costs 'FIXED|CHF|WEEK|1.00' 'ERROR|INTERVAL' 8
+
 echo "cobol-ledger tests passed"
