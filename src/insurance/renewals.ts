@@ -1,3 +1,4 @@
+import { renewNotes } from './notes.ts';
 import type { CoverageItem, InsurancePolicy } from './policy.ts';
 
 /** What identifies a stored policy. Empty text means unknown. */
@@ -60,7 +61,7 @@ export function renewPolicy(stored: InsurancePolicy, read: InsurancePolicy): Ins
         kind: read.kind === 'OTHER' ? stored.kind : read.kind,
         insurer: stored.insurer,
         policyNumber: read.policyNumber ?? stored.policyNumber,
-        coverage: read.coverage ?? stored.coverage,
+        coverage: renewNotes(stored.coverage, read.coverage),
         currency: read.currency,
         deductibleMinor: read.deductibleMinor ?? old.deductibleMinor,
         premiumMinor: premiumFrom.premiumMinor,
