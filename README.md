@@ -137,6 +137,7 @@ CI also compiles and tests the COBOL programs, runs the storage tests against Po
 
 ## Next steps
 
+- Portfolio view next to the bank accounts
 - Payment file (pain.001) for e-banking from the open bills
 - Second login step with a code from an authenticator app
 - Separate users

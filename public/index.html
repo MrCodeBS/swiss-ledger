@@ -248,10 +248,7 @@
                     <button type="button" class="btn" id="add-policy-btn">Add Policy</button>
                 </div>
                 <div id="insurance-suggestions" role="region" aria-label="Documents to check"></div>
-                <div class="person-filter hidden" id="person-filter">
-                    <label for="insurance-person">Person</label>
-                    <select id="insurance-person" class="sort-select"></select>
-                </div>
+                <div class="category-strip person-strip hidden" id="person-strip" role="group" aria-label="Show policies of"></div>
                 <p class="hidden" id="insurance-empty">No policies yet. Upload a policy under Documents and it is suggested here, or type it in with Add Policy.</p>
                 <div tabindex="0" role="region" aria-labelledby="insurance-heading" class="table-wrapper" id="insurance-table">
                     <table>
@@ -1633,20 +1630,36 @@
 
         const KIND_STATUS = { FOUND: ['badge badge-pos', 'Found'], ENDED: ['badge badge-warn', 'Ended'], NOT_FOUND: ['badge', 'Not found'] };
 
-        document.getElementById('insurance-person').addEventListener('change', () => void loadInsurance());
+        /** Null shows everyone. */
+        let shownPerson = null;
+
+        function renderPersonStrip(people, total) {
+            const strip = document.getElementById('person-strip');
+            const hadFocus = strip.contains(document.activeElement);
+            const entries = [[null, 'Everyone', total], ...people.map((g) => [g.person || '', g.person || 'No name', g.policies.length])];
+            strip.classList.toggle('hidden', people.length < 2);
+            strip.replaceChildren(...entries.map(([person, label, count]) => {
+                const active = person === shownPerson;
+                const btn = el('button', active ? 'seg-btn active' : 'seg-btn', `${label} (${count})`);
+                btn.type = 'button';
+                btn.setAttribute('aria-pressed', String(active));
+                btn.addEventListener('click', () => {
+                    shownPerson = person;
+                    void loadInsurance();
+                });
+                return btn;
+            }));
+            if (hadFocus) strip.querySelector('.active').focus();
+        }
 
         async function loadInsurance() {
             const res = await api('/api/insurance');
             const data = await res.json();
             const { policies, suggestions, people } = data;
-            const personSelect = document.getElementById('insurance-person');
-            const chosen = personSelect.value;
-            const nameOf = (group) => group.person || 'No name given';
-            personSelect.replaceChildren(new Option('Everyone', ''), ...people.map((g) => new Option(nameOf(g), nameOf(g))));
-            personSelect.value = people.some((g) => nameOf(g) === chosen) ? chosen : '';
-            document.getElementById('person-filter').classList.toggle('hidden', people.length < 2);
+            const group = people.length > 1 ? people.find((g) => (g.person || '') === shownPerson) : undefined;
+            if (!group) shownPerson = null;
+            renderPersonStrip(people, policies.length);
             document.getElementById('known-people').replaceChildren(...people.filter((g) => g.person).map((g) => new Option(g.person)));
-            const group = people.find((g) => nameOf(g) === personSelect.value);
             const { yearly, overview } = group || data;
             const shown = (group ? [group] : people).flatMap((g) => g.policies.map((id) => policies.find((p) => p.id === id)));
             document.querySelector('[data-tab="insurance"]').textContent = suggestions.length > 0 ? `Insurance (${suggestions.length})` : 'Insurance';
@@ -1780,24 +1793,29 @@
             else info.append(`From ${swissDate(bill.date)}`);
             info.append(' · ', documentLink(bill.asn));
 
-            const select = row.appendChild(el('select', 'sort-select'));
-            select.setAttribute('aria-label', `Status of the bill from ${bill.correspondent}`);
-            if (bill.old) select.append(new Option('Choose', ''));
-            select.append(...Object.entries(BILL_LABELS).map(([value, label]) => new Option(label, value)));
-            if (!bill.automatic) select.append(new Option('Let the app decide', 'AUTO'));
-            select.value = bill.old ? '' : bill.status;
-            select.addEventListener('change', async () => {
-                select.disabled = true;
+            const buttons = row.appendChild(el('div', 'bill-buttons'));
+            const setTo = async (status) => {
+                for (const btn of buttons.children) btn.disabled = true;
                 const res = await api(`/api/documents/${bill.asn}`, {
                     method: 'PATCH',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ paymentStatus: select.value === 'AUTO' ? '' : select.value }),
+                    body: JSON.stringify({ paymentStatus: status }),
                 });
                 document.getElementById('bills-status').textContent = res.ok
-                    ? `${bill.correspondent}: ${select.selectedOptions[0].textContent}`
+                    ? `${bill.correspondent}: ${BILL_LABELS[status]}`
                     : (await res.json()).error || 'Not saved';
                 await loadOverview();
-            });
+            };
+            const choices = bill.status === 'OPEN'
+                ? [['PAID', 'Mark as paid'], ...(bill.old ? [['OPEN', 'Still open']] : []), ['NOT_NEEDED', 'Not needed'], ['NOT_A_BILL', 'Not a bill']]
+                : [['OPEN', 'Set to open']];
+            for (const [status, label] of choices) {
+                const btn = el('button', status === 'PAID' ? 'btn btn-sm btn-primary' : 'btn btn-sm', label);
+                btn.type = 'button';
+                btn.setAttribute('aria-label', `${label}: ${bill.correspondent}, ${bill.currency} ${bill.amountSwiss}`);
+                btn.addEventListener('click', () => void setTo(status));
+                buttons.appendChild(btn);
+            }
             return row;
         }
 
