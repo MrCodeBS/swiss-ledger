@@ -42,6 +42,7 @@ COPY --from=cobol-builder /usr/local/bin/spend_month /usr/local/bin/spend_month
 COPY --from=cobol-builder /usr/local/bin/running_balance /usr/local/bin/running_balance
 COPY --from=cobol-builder /usr/local/bin/running_costs /usr/local/bin/running_costs
 COPY --from=cobol-builder /usr/local/bin/open_bills /usr/local/bin/open_bills
+COPY --from=cobol-builder /usr/local/bin/payment_check /usr/local/bin/payment_check
 
 COPY package.json package-lock.json tsconfig.json ./
 RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund

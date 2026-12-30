@@ -210,7 +210,24 @@
                 </div>
                 <p class="hidden" id="bills-empty">No bills yet. Upload one and it is listed here.</p>
                 <div id="bills-list"></div>
-                <p class="kinds-note hidden" id="bills-note">A bill is set to paid by itself when a bank or credit card statement shows the same amount to the same company, or its QR reference. Until then you can set it yourself. A document that is missing here can be marked as a bill under Documents with Edit.</p>
+                <form id="pay-form" class="pay-form hidden">
+                    <strong id="pay-sum" aria-live="polite"></strong>
+                    <div class="field" id="pay-from-field">
+                        <span class="field-name" id="pay-from-label">Pay from</span>
+                        <div class="pay-choices" id="pay-from" role="group" aria-labelledby="pay-from-label"></div>
+                    </div>
+                    <div class="field">
+                        <span class="field-name" id="pay-when-label">When</span>
+                        <div class="pay-choices" id="pay-when" role="group" aria-labelledby="pay-when-label"></div>
+                    </div>
+                    <div class="field">
+                        <label for="pay-name">Your name, as your bank has it</label>
+                        <input id="pay-name" maxlength="70" autocomplete="name" required />
+                    </div>
+                    <p class="kinds-note">This only makes a file. Upload it in your e-banking, compare the payments there and approve them. The app cannot move money.</p>
+                    <button type="submit" class="btn btn-primary" id="pay-submit">Download payment file</button>
+                </form>
+                <p class="kinds-note hidden" id="bills-note">A bill is set to paid by itself when a bank or credit card statement shows the same amount to the same company, or its QR reference. Until then you can set it yourself. Tick bills to pay them together with one file for your e-banking. A document that is missing here can be marked as a bill under Documents with Edit.</p>
                 <div class="upload-msg" id="bills-status" role="status" aria-live="polite"></div>
             </section>
 
@@ -638,6 +655,7 @@
             link_policy_document: 'Document added to policy',
             dismiss_policy_document: 'Insurance suggestion ignored',
             export_tax_year: 'Tax year exported',
+            create_payment_file: 'Payment file made',
             login: 'Signed in',
             login_failed: 'Wrong password',
             logout: 'Signed out',
@@ -1782,9 +1800,99 @@
             return `Due ${day}, ${Math.abs(daysLeft)} ${Math.abs(daysLeft) === 1 ? 'day' : 'days'} ${daysLeft < 0 ? 'ago' : 'left'}`;
         }
 
+        const PAYMENT_PROBLEMS = {
+            NO_ACCOUNT: 'no account number found on the bill',
+            SEVERAL_ACCOUNTS: 'there is more than one account number on the bill',
+            IBAN: 'the account number is wrong or not Swiss',
+            NEEDS_QRR: 'the QR reference is missing',
+            NEEDS_QR_IBAN: 'account and reference do not fit together',
+            REFERENCE: 'the reference has a wrong check digit',
+            AMOUNT_DIFFERS: 'the amount is not the one in the QR code',
+            NOT_FOR_PAYMENT: 'the QR code says it is not for payment',
+            AMOUNT: 'banks do not accept this amount',
+            CURRENCY: 'only CHF and EUR are possible',
+            DUPLICATE: 'the same bill is already in the list',
+            ON_HOLD: 'it is on hold in the invoice checks',
+        };
+        const payment = { chosen: new Set(), bills: [], accounts: [], from: null, when: 'DUE' };
+
+        function choiceButtons(id, choices, current, choose) {
+            document.getElementById(id).replaceChildren(...choices.map(([value, label]) => {
+                const btn = el('button', value === current ? 'btn btn-sm btn-primary' : 'btn btn-sm', label);
+                btn.type = 'button';
+                btn.setAttribute('aria-pressed', String(value === current));
+                btn.addEventListener('click', () => {
+                    choose(value);
+                    showPayForm();
+                    [...document.getElementById(id).children].find((b) => b.getAttribute('aria-pressed') === 'true')?.focus();
+                });
+                return btn;
+            }));
+        }
+
+        function showPayForm() {
+            const chosen = payment.bills.filter((b) => payment.chosen.has(b.asn));
+            document.getElementById('pay-form').classList.toggle('hidden', chosen.length === 0);
+            if (chosen.length === 0) return;
+            const sums = new Map();
+            for (const b of chosen) sums.set(b.currency, (sums.get(b.currency) ?? 0n) + BigInt(b.amountSwiss.replace(/\D/g, '')));
+            const money = (minor) => `${String(minor / 100n).replace(/\B(?=(\d{3})+$)/g, "'")}.${String(minor % 100n).padStart(2, '0')}`;
+            document.getElementById('pay-sum').textContent = [`${chosen.length} bill${chosen.length === 1 ? '' : 's'} to pay`, ...[...sums].map(([currency, minor]) => `${currency} ${money(minor)}`)].join(' · ');
+            choiceButtons('pay-from', payment.accounts.map((a) => [a.iban, `${a.bank} …${a.iban.slice(-4)}`]), payment.from, (iban) => { payment.from = iban; });
+            if (payment.accounts.length === 0) document.getElementById('pay-from').append('Upload a statement of the account you want to pay from first.');
+            document.getElementById('pay-submit').disabled = payment.from === null;
+            choiceButtons('pay-when', [['DUE', 'On the due dates'], ['NOW', 'As soon as possible']], payment.when, (when) => { payment.when = when; });
+        }
+
+        document.getElementById('pay-form').addEventListener('submit', async (ev) => {
+            ev.preventDefault();
+            const button = document.getElementById('pay-submit');
+            const status = document.getElementById('bills-status');
+            const chosen = payment.bills.filter((b) => payment.chosen.has(b.asn));
+            button.disabled = true;
+            const res = await api('/api/payment-file', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    bills: chosen.map((b) => b.asn),
+                    again: chosen.filter((b) => b.paymentFileOn).map((b) => b.asn),
+                    iban: payment.from,
+                    when: payment.when,
+                    payer: document.getElementById('pay-name').value,
+                }),
+            });
+            const made = await res.json();
+            button.disabled = false;
+            if (!res.ok) {
+                status.textContent = made.error || 'No file was made';
+                return;
+            }
+            const link = el('a');
+            link.href = URL.createObjectURL(new Blob([made.xml], { type: 'application/xml' }));
+            link.download = made.filename;
+            link.click();
+            setTimeout(() => URL.revokeObjectURL(link.href), 60_000);
+            payment.chosen.clear();
+            status.textContent = `${made.filename}: ${made.payments} payment${made.payments === 1 ? '' : 's'}, ${made.totals.map((t) => `${t.currency} ${t.amountSwiss}`).join(' and ')}. Your e-banking must show the same number and total.`;
+            await loadOverview();
+        });
+
         function billRow(bill) {
             const row = el('li', 'cost-row bill-row');
-            const name = row.appendChild(el('span', 'spend-name', bill.correspondent));
+            const canPay = bill.status === 'OPEN' && !bill.old && !bill.problem;
+            const name = row.appendChild(el(canPay ? 'label' : 'span', canPay ? 'spend-name bill-choice' : 'spend-name'));
+            if (canPay) {
+                const box = name.appendChild(el('input'));
+                box.type = 'checkbox';
+                box.checked = payment.chosen.has(bill.asn);
+                box.setAttribute('aria-label', `Pay with a file: ${bill.correspondent}, ${bill.currency} ${bill.amountSwiss}`);
+                box.addEventListener('change', () => {
+                    if (box.checked) payment.chosen.add(bill.asn);
+                    else payment.chosen.delete(bill.asn);
+                    showPayForm();
+                });
+            }
+            name.append(bill.correspondent);
             if (bill.daysLeft < 0) name.append(' ', el('span', 'badge badge-neg', 'Overdue'));
             row.appendChild(el('span', 'spend-amount', `${bill.currency} ${bill.amountSwiss}`));
             const info = row.appendChild(el('small', 'cost-source'));
@@ -1792,6 +1900,10 @@
             else if (bill.status === 'OPEN') info.append(dueText(bill));
             else info.append(`From ${swissDate(bill.date)}`);
             info.append(' · ', documentLink(bill.asn));
+            if (bill.status === 'OPEN' && !bill.old) {
+                if (bill.problem) row.appendChild(el('small', 'bill-hint', `Not possible in a payment file: ${PAYMENT_PROBLEMS[bill.problem]}`));
+                else if (bill.paymentFileOn) row.appendChild(el('small', 'bill-hint', `In the payment file from ${swissDate(bill.paymentFileOn)}. Only choose it again if you did not upload that file.`));
+            }
 
             const buttons = row.appendChild(el('div', 'bill-buttons'));
             const setTo = async (status) => {
@@ -1820,7 +1932,13 @@
         }
 
         async function loadBills() {
-            const { bills, totals } = await (await api('/api/bills')).json();
+            const { bills, totals, payFrom, payer } = await (await api('/api/bills')).json();
+            payment.bills = bills.filter((b) => b.status === 'OPEN' && !b.old && !b.problem);
+            payment.accounts = payFrom;
+            if (!payFrom.some((a) => a.iban === payment.from)) payment.from = payFrom.length === 1 ? payFrom[0].iban : null;
+            for (const asn of payment.chosen) if (!payment.bills.some((b) => b.asn === asn)) payment.chosen.delete(asn);
+            document.getElementById('pay-name').value ||= payer ?? '';
+            showPayForm();
             document.getElementById('bills-empty').classList.toggle('hidden', bills.length > 0);
             document.getElementById('bills-note').classList.toggle('hidden', bills.length === 0);
             document.getElementById('bills-summary').replaceChildren(...(totals.length > 0
@@ -2071,6 +2189,7 @@
             if (action === 'backup_failed') return d.reason;
             if (action === 'upload_statement') return `${d.iban} · ${d.inserted} new entries`;
             if (action === 'export_tax_year') return String(d.year);
+            if (action === 'create_payment_file') return [d.bills.map((asn) => `Document ${asn}`).join(', '), ...d.totals, d.id].join(' · ');
             if (action === 'seed_fixtures') return `${d.statements} statements, ${d.documents} documents`;
             if (action === 'scan_failed') return `${d.filename}: ${d.reason}`;
             if (action === 'replace_policy') return [d.insurer, d.policyNumber, d.endDate && `ends ${d.endDate}`].filter(Boolean).join(' · ');

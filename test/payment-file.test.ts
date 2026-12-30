@@ -15,11 +15,13 @@ import { createSinghGlobalServer } from '../src/web/server.ts';
 
 // Tuesday
 const TODAY = '2026-12-29';
-const OWN = 'CH5600230230123456789';
-const IBAN = 'CH9300762011623852957';
+const OWN = 'CH9300762011623852957';
+const IBAN = 'CH7600230230123456789';
 const QR_IBAN = 'CH4431999123000889012';
 const QRR = '210000000003139471430009017';
 const SCOR = 'RF18539007547034';
+/** Not in the sample statements, so this bill is still open. */
+const UNPAID_QRR = '000000000000000000123456786';
 
 const pay = (no: number, extra: Partial<PaymentToCheck> = {}): PaymentToCheck => ({
     no, currency: 'CHF', amountMinor: 5900n, iban: IBAN, referenceType: 'NON', reference: null, dueDate: null, ...extra,
@@ -29,7 +31,7 @@ const problemOf = (extra: Partial<PaymentToCheck>) => checkPayments([pay(1, extr
 test('checks accounts, references and amounts', () => {
     assert.equal(problemOf({}), null);
     assert.equal(problemOf({ iban: 'LI21088100002324013AA' }), null);
-    assert.equal(problemOf({ iban: 'CH9300762011623852958' }), 'IBAN');
+    assert.equal(problemOf({ iban: `${IBAN.slice(0, 20)}8` }), 'IBAN');
     assert.equal(problemOf({ iban: 'DE89370400440532013000' }), 'IBAN', 'only Swiss and Liechtenstein accounts');
     assert.equal(problemOf({ iban: '' }), 'IBAN');
 
@@ -73,7 +75,7 @@ test('leaves out wrong and repeated payments and adds up the rest', () => {
 });
 
 test('COBOL and TypeScript agree on payments', { skip: !resolveBinary('payment_check') && 'needs GnuCOBOL' }, () => {
-    const ibans = [IBAN, QR_IBAN, OWN, 'LI21088100002324013AA', 'CH9300762011623852958', 'DE89370400440532013000', '', 'CH93|0762011623852957', 'CH930076201162385295Z', `${IBAN}0`];
+    const ibans = [IBAN, QR_IBAN, OWN, 'LI21088100002324013AA', `${IBAN.slice(0, 20)}8`, 'DE89370400440532013000', '', 'CH93|0762011623852957', 'CH930076201162385295Z', `${IBAN}0`];
     const references = [null, QRR, SCOR, `${QRR.slice(0, 26)}8`, 'RF19539007547034', 'RF', 'ü', `${QRR}0`, 'X'.repeat(60)];
     const many: PaymentToCheck[] = [];
     for (const iban of ibans) {
@@ -135,7 +137,7 @@ test('says why a bill cannot be paid', () => {
 });
 
 test('without a QR code, one printed account is enough', () => {
-    const plain = readPayment(doc(`Rechnungsnummer: RE-2026-77\nIhr Konto ${OWN}\nIBAN CH93 0076 2011 6238 5295 7`), [OWN]);
+    const plain = readPayment(doc(`Rechnungsnummer: RE-2026-77\nIhr Konto ${OWN}\nIBAN ${IBAN.replace(/(.{4})(?=.)/g, '$1 ')}`), [OWN]);
     assert.deepEqual(plain, { payment: { iban: IBAN, referenceType: 'NON', reference: null, name: 'Muster Telecom AG', address: null, message: 'RE-2026-77' }, payer: null });
     const slip = readPayment(doc(`IBAN ${QR_IBAN}`, { qrrReference: QRR }), []);
     assert.deepEqual('payment' in slip && [slip.payment.referenceType, slip.payment.reference], ['QRR', QRR]);
@@ -160,7 +162,7 @@ test('writes the payment file', () => {
     assert.equal(
         one(/<PmtInf>(.*?)<CdtTrfTxInf>/),
         '<PmtInfId>SL-20261229-153012-1A2B-1</PmtInfId><PmtMtd>TRF</PmtMtd><BtchBookg>false</BtchBookg><NbOfTxs>3</NbOfTxs><CtrlSum>1233.55</CtrlSum><ReqdExctnDt><Dt>2027-01-08</Dt></ReqdExctnDt>' +
-            `<Dbtr><Nm>Anna Beispiel</Nm></Dbtr><DbtrAcct><Id><IBAN>${OWN}</IBAN></Id></DbtrAcct><DbtrAgt><FinInstnId><ClrSysMmbId><ClrSysId><Cd>CHBCC</Cd></ClrSysId><MmbId>230</MmbId></ClrSysMmbId></FinInstnId></DbtrAgt>`,
+            `<Dbtr><Nm>Anna Beispiel</Nm></Dbtr><DbtrAcct><Id><IBAN>${OWN}</IBAN></Id></DbtrAcct><DbtrAgt><FinInstnId><ClrSysMmbId><ClrSysId><Cd>CHBCC</Cd></ClrSysId><MmbId>762</MmbId></ClrSysMmbId></FinInstnId></DbtrAgt>`,
     );
     assert.equal(
         one(/<CdtTrfTxInf>(.*?)<\/CdtTrfTxInf>/),
@@ -189,17 +191,17 @@ test('the server makes a payment file from the chosen bills', async () => {
     const bill = async (asn: number) => (await send('GET', '/bills')).bills.find((b: any) => b.asn === asn);
     try {
         const day = localDate();
-        const good = await upload('rechnung-1.txt', `Muster & Söhne AG\nRechnung\nRechnungsdatum ${day}\nZahlbar innert 30 Tagen\nTotal CHF 59.00\n${qrCode()}`);
+        const good = await upload('rechnung-1.txt', `Muster & Söhne AG\nRechnung\nRechnungsdatum ${day}\nZahlbar innert 30 Tagen\nTotal CHF 59.00\n${qrCode({ ref: ['QRR', UNPAID_QRR] })}`);
         const noAccount = await upload('rechnung-2.txt', `Beispiel Garage\nRechnung\nRechnungsdatum ${day}\nZahlbar innert 30 Tagen\nTotal CHF 80.00`);
 
         const list = await send('GET', '/bills');
-        assert.ok(list.payFrom.some((a: any) => a.iban === OWN && a.bank === 'UBS'));
+        assert.ok(list.payFrom.some((a: any) => a.iban === OWN && a.bank === 'Zürcher Kantonalbank'));
         assert.equal(list.payer, 'Anna Beispiel');
         assert.deepEqual([(await bill(good)).problem, (await bill(good)).paymentFileOn], [null, null]);
         assert.equal((await bill(noAccount)).problem, 'NO_ACCOUNT');
 
         const order = { bills: [good], iban: OWN, payer: 'Anna Beispiel', when: 'NOW' };
-        for (const wrong of [{ bills: [] }, { bills: [good, noAccount] }, { bills: [good, 999] }, { bills: [good, good] }, { bills: 'all' }, { iban: IBAN.replace('93', '94') }, { iban: QR_IBAN }, { payer: ' ' }, { when: 'LATER' }]) {
+        for (const wrong of [{ bills: [] }, { bills: [good, noAccount] }, { bills: [good, 999] }, { bills: [good, good] }, { bills: 'all' }, { iban: IBAN }, { iban: QR_IBAN }, { payer: ' ' }, { when: 'LATER' }]) {
             const res = await send('POST', '/payment-file', { ...order, ...wrong });
             assert.equal(res.status, 400, JSON.stringify(wrong));
             assert.equal(res.xml, undefined);
@@ -211,7 +213,7 @@ test('the server makes a payment file from the chosen bills', async () => {
         assert.equal(made.filename, `payments-${day}.xml`);
         assert.deepEqual([made.payments, made.totals], [1, [{ currency: 'CHF', payments: 1, amountSwiss: '59.00' }]]);
         assert.match(made.xml, new RegExp(`<Dt>${day}</Dt>`));
-        assert.match(made.xml, new RegExp(`<Ref>${QRR}</Ref>`));
+        assert.match(made.xml, new RegExp(`<Ref>${UNPAID_QRR}</Ref>`));
         assert.deepEqual([(await bill(good)).status, (await bill(good)).paymentFileOn], ['OPEN', day], 'only a real payment makes it paid');
 
         assert.equal((await send('POST', '/payment-file', order)).status, 409, 'not twice by accident');

@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { basename, dirname, extname, join, resolve, sep } from 'node:path';
@@ -22,6 +22,7 @@ import { writeSortedArchiveCopy } from '../dms/archive-copy.ts';
 import { buildSortedArchivePath, classifyAndExtractDocument, cleanFilenameStem, isValidIsoDate } from '../dms/classifier.ts';
 import { readDocumentText } from '../dms/qr-image-reader.ts';
 import { checkInvoiceDocument, currentInvoiceChecks, isFullyChecked } from '../dms/invoice-check.ts';
+import { invoiceIdFor } from '../dms/invoice-extractor.ts';
 import { createScanFolder, UnreadableScan } from '../dms/scan-folder.ts';
 import { foldAscii } from '../dms/classification-rules.ts';
 import { BILL_STATUSES, type BillStatus, DMS_DOC_TYPES, type DmsDocType, type DmsDocument, type GuessedField } from '../dms/vault.ts';
@@ -29,17 +30,29 @@ import { formatMinor, formatSwissMinor, parseDecimalToMinor } from '../domain/mo
 import { buildTaxYearExport, listExportYears } from '../export/tax-year.ts';
 import { runningCosts } from '../running-costs/overview.ts';
 import { spendingByMonth } from '../spending/months.ts';
-import { bankIn, listBanks } from '../domain/banks.ts';
+import { BANK_NAMES, bankIn, listBanks } from '../domain/banks.ts';
 import { localDate } from '../domain/local-date.ts';
 import { bankFromIban } from '../domain/swiss-banks.ts';
-import { normalizeIban } from '../domain/swiss-validators.ts';
+import { isQrIban, isSwissIban, normalizeIban } from '../domain/swiss-validators.ts';
 import type { BankId, Currency } from '../domain/types.ts';
 import { healthItem, healthParts } from '../insurance/health-parts.ts';
 import { completeEachOther, findOverlaps, groupByPerson, insuranceOverview, insuredPerson } from '../insurance/overview.ts';
 import { type InsurancePolicy, itemsToText, parsePolicyForm, type PolicyForm } from '../insurance/policy.ts';
 import { documentRole, hasPolicyTitle, type PolicySuggestion, readPolicies } from '../insurance/policy-reader.ts';
 import { type PolicyKey, renewPolicy } from '../insurance/renewals.ts';
+import { bankText, buildPaymentFile } from '../payments/pain001.ts';
+import { planPayments } from '../payments/plan.ts';
 import { createAuth, isLoopbackHost } from './auth.ts';
+
+interface PaymentOrder {
+    bills?: unknown;
+    iban?: unknown;
+    payer?: unknown;
+    /** On the due dates, or as soon as possible. */
+    when?: unknown;
+    /** Bills that may go into a payment file a second time. */
+    again?: unknown;
+}
 
 export interface SinghGlobalServerOptions {
     importsDir?: string;
@@ -618,6 +631,60 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
         return Promise.all(documents.map(async (d) => ({ ...d, text: (await repo.getDocumentText(d.asn)) ?? '' })));
     }
 
+    async function openBillsToPay() {
+        const today = localDate();
+        const documents = await documentsWithText();
+        const bills = listBills({ documents, transactions: await repo.listTransactions(), links: await repo.listLinks(), today });
+        const accounts = await repo.listAccounts();
+        const held = new Set((await repo.listInvoiceDecisions()).filter((c) => c.decision === 'NOT_PAY').map((c) => c.invoiceId));
+        return {
+            today,
+            bills,
+            open: bills.filter((b) => b.status === 'OPEN' && !b.old),
+            payFrom: accounts.filter((a) => isSwissIban(a.iban) && !isQrIban(a.iban)),
+            planFrom: {
+                documents,
+                ownIbans: accounts.map((a) => a.iban),
+                onHold: new Set(documents.map((d) => d.asn).filter((asn) => held.has(invoiceIdFor(asn)))),
+                today,
+            },
+        };
+    }
+
+    async function makePaymentFile(order: PaymentOrder): Promise<{ status: number; body: object }> {
+        const wrong = (error: string, status = 400) => ({ status, body: { error } });
+        const chosen = Array.isArray(order.bills) ? order.bills : [];
+        const payer = bankText(typeof order.payer === 'string' ? order.payer : '', 70);
+        if (chosen.length === 0 || new Set(chosen).size !== chosen.length) return wrong('Choose the bills to pay');
+        if (!payer) return wrong('Enter your name as the bank knows it');
+        if (order.when !== 'DUE' && order.when !== 'NOW') return wrong('when must be DUE or NOW');
+
+        const { today, open, payFrom, planFrom } = await openBillsToPay();
+        const account = payFrom.find((a) => a.iban === order.iban);
+        if (!account) return wrong('Choose the account to pay from');
+        const bills = open.filter((b) => chosen.includes(b.asn));
+        if (bills.length !== chosen.length) return wrong('One of these bills is no longer open. Reload the page.');
+        const repeated = bills.find((b) => b.paymentFileOn && !(Array.isArray(order.again) && order.again.includes(b.asn)));
+        if (repeated) return wrong(`The bill from ${repeated.correspondent} is already in a payment file. Reload the page.`, 409);
+
+        const { payments, problems, check } = planPayments({ ...planFrom, bills, payNow: order.when === 'NOW' });
+        const failed = bills.find((b) => problems.has(b.asn));
+        if (failed) return wrong(`The bill from ${failed.correspondent} cannot be paid with a file`);
+
+        const createdAt = new Date();
+        const id = `SL-${today.replaceAll('-', '')}-${randomBytes(6).toString('hex').toUpperCase()}`;
+        const xml = buildPaymentFile({ id, createdAt, payer, iban: account.iban, count: check.count, sumMinor: check.sumMinor, payments });
+        const totals = check.totals.map((t) => ({ currency: t.currency, payments: t.payments, amountSwiss: formatSwissMinor(t.amountMinor) }));
+        for (const { asn } of bills) await repo.updateDocumentMetadata(asn, { paymentFileOn: today });
+        await repo.recordAudit({
+            actorType: 'user',
+            action: 'create_payment_file',
+            entityType: 'workspace',
+            metadata: { id, bills: bills.map((b) => b.asn), totals: totals.map((t) => `${t.currency} ${t.amountSwiss}`) },
+        });
+        return { status: 200, body: { filename: `payments-${today}.xml`, xml, payments: check.count, totals } };
+    }
+
     async function readInsuranceDoc(asn: number) {
         const known = readInsuranceDocs.get(asn);
         if (known) return known;
@@ -1176,19 +1243,23 @@ export function createSinghGlobalServer(options: SinghGlobalServerOptions = {}):
             }
 
             if (method === 'GET' && pathname === '/api/bills') {
-                const today = localDate();
-                const bills = listBills({
-                    documents: await documentsWithText(),
-                    transactions: await repo.listTransactions(),
-                    links: await repo.listLinks(),
-                    today,
-                });
-                const open = bills.filter((b) => b.status === 'OPEN' && !b.old).map((b) => ({ no: b.asn, currency: b.currency, amountMinor: b.amountMinor, dueDate: b.dueDate }));
-                const { daysLeft, totals } = openBillsWithCobol(open, today);
+                const { today, bills, open, payFrom, planFrom } = await openBillsToPay();
+                const { daysLeft, totals } = openBillsWithCobol(open.map((b) => ({ no: b.asn, currency: b.currency, amountMinor: b.amountMinor, dueDate: b.dueDate })), today);
+                const { problems, payer } = planPayments({ ...planFrom, bills: open });
                 sendJson(res, 200, {
-                    bills: bills.map(({ amountMinor, ...bill }) => ({ ...bill, amountSwiss: formatSwissMinor(amountMinor), daysLeft: daysLeft.get(bill.asn) ?? null })),
+                    bills: bills.map(({ amountMinor, ...bill }) => ({ ...bill, amountSwiss: formatSwissMinor(amountMinor), daysLeft: daysLeft.get(bill.asn) ?? null, problem: problems.get(bill.asn) ?? null })),
+                    payFrom: payFrom.map((a) => ({ iban: a.iban, bank: BANK_NAMES[a.bankId], currency: a.currency })),
+                    payer,
                     totals: totals.map((t) => ({ currency: t.currency, bills: t.bills, amountSwiss: formatSwissMinor(t.amountMinor), overdue: t.overdue, overdueSwiss: formatSwissMinor(t.overdueMinor) })),
                 });
+                return;
+            }
+
+            if (method === 'POST' && pathname === '/api/payment-file') {
+                const order = await readJsonBody<PaymentOrder>(req);
+                // In turn, so two windows cannot pay the same bill twice.
+                const { status, body } = await inOrder(() => makePaymentFile(order));
+                sendJson(res, status, body);
                 return;
             }
 

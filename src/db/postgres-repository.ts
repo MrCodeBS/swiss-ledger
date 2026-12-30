@@ -156,6 +156,7 @@ export class PostgresVaultRepository implements VaultRepository {
         await this.pool.query('ALTER TABLE documents ADD COLUMN IF NOT EXISTS deleted_at TEXT');
         await this.pool.query('ALTER TABLE documents ADD COLUMN IF NOT EXISTS guessed TEXT');
         await this.pool.query('ALTER TABLE documents ADD COLUMN IF NOT EXISTS payment_status TEXT, ADD COLUMN IF NOT EXISTS paid_on TEXT');
+        await this.pool.query('ALTER TABLE documents ADD COLUMN IF NOT EXISTS payment_file_on TEXT');
         await this.pool.query(
             `CREATE TABLE IF NOT EXISTS deleted_documents (
                 workspace_id UUID NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
@@ -633,7 +634,7 @@ export class PostgresVaultRepository implements VaultRepository {
             `UPDATE documents
              SET correspondent_id = $1, document_type_id = $2, title = $3, archive_pdfa_path = $4,
                  due_date = $5, qr_currency = $6, qr_amount_minor = $7, guessed = $8,
-                 payment_status = $11, paid_on = $12
+                 payment_status = $11, paid_on = $12, payment_file_on = $13
              WHERE workspace_id = $9 AND asn = $10
              RETURNING id`,
             [
@@ -649,6 +650,7 @@ export class PostgresVaultRepository implements VaultRepository {
                 asn,
                 (patch.paymentStatus === undefined ? existing.paymentStatus : patch.paymentStatus) ?? null,
                 (patch.paidOn === undefined ? existing.paidOn : patch.paidOn) ?? null,
+                (patch.paymentFileOn === undefined ? existing.paymentFileOn : patch.paymentFileOn) ?? null,
             ],
         );
 
@@ -1015,6 +1017,7 @@ interface PgDocRow {
     guessed: string | null;
     payment_status: string | null;
     paid_on: string | null;
+    payment_file_on: string | null;
 }
 
 function pgRowToDmsDoc(row: PgDocRow): DmsDocument {
@@ -1045,5 +1048,6 @@ function pgRowToDmsDoc(row: PgDocRow): DmsDocument {
         guessed: parseGuessed(row.guessed),
         paymentStatus: row.payment_status as BillStatus | null,
         paidOn: row.paid_on,
+        paymentFileOn: row.payment_file_on,
     };
 }
