@@ -17,6 +17,8 @@ export interface Bill {
     /** False once someone has chosen the status. */
     automatic: boolean;
     paidOn: string | null;
+    /** When it was last put into a payment file. */
+    paymentFileOn: string | null;
     /** So long ago that a payment was most likely made before the app was used. */
     old: boolean;
 }
@@ -103,6 +105,7 @@ export function listBills({ documents, transactions, links, today }: BillInput):
             status,
             automatic: chosen === null,
             paidOn: status !== 'PAID' ? null : chosen ? (doc.paidOn ?? null) : (payment?.date ?? null),
+            paymentFileOn: doc.paymentFileOn ?? null,
             old: chosen === null && status === 'OPEN' && daysBetween(dueDate ?? doc.date, today) > OLD_AFTER_DAYS,
         };
     });

@@ -32,6 +32,7 @@ Open the address it prints, usually http://127.0.0.1:3000. The demo uses invente
 - **Looks up the company in Zefix**, the Swiss commercial register. If the number belongs to a company the invoice doesn't name, the invoice goes on hold.
 - **Shows what you spend**: per month and by type, such as groceries or insurance, compared with the months before. Transfers between your own accounts are left out.
 - **Shows which bills are open**, how much is due and what is overdue. A bill is marked as paid when the payment appears in a bank or credit card statement, and you can set it to open, paid or not needed yourself.
+- **Makes a payment file from open bills** (ISO 20022 pain.001) to upload in your e-banking. A COBOL program checks every account number and reference, leaves out bills that appear twice and adds up the control totals. You approve the payments at your bank, the app cannot move money.
 - **Lists subscriptions and other running costs** per month and year. It finds them in your bank and credit card statements, bills, policies and contracts.
 - **Lists all your banks**: those with uploaded statements, and those that only appear in your documents.
 - **Lists your insurance policies**: what each one covers, up to which amount, what is excluded, the deductible, the premium, the yearly total and the last day to cancel. An uploaded policy is suggested, even if it was filed under another category, and nothing counts until you check and save it. If one document holds the policies of a whole family, each person gets their own. You can show the policies and the cost of one person, and see which type of supplementary health insurance (VVG) you have, such as hospital, dental or a daily allowance.
@@ -55,7 +56,7 @@ flowchart LR
     Vault --> Export
 ```
 
-The TypeScript app runs directly on Node.js without a framework. Fifteen small COBOL programs handle ledger totals, open and overdue bills, settlement, invoice checks, the document catalog, classification, insurance dates and premiums, matching policies with their renewals and bills, the tax-year totals, spending per month, running costs, running balances, how long to keep a document, and the check of the history. The Docker image includes them. Without a COBOL compiler, the app uses its TypeScript versions instead.
+The TypeScript app runs directly on Node.js without a framework. Sixteen small COBOL programs handle ledger totals, open and overdue bills, the checks and control totals of payment files, settlement, invoice checks, the document catalog, classification, insurance dates and premiums, matching policies with their renewals and bills, the tax-year totals, spending per month, running costs, running balances, how long to keep a document, and the check of the history. The Docker image includes them. Without a COBOL compiler, the app uses its TypeScript versions instead.
 
 ### Design decisions
 
@@ -124,6 +125,8 @@ CI also compiles and tests the COBOL programs, runs the storage tests against Po
 - Revolut files have not been tested with a real export yet. They contain no account number, so there can be one Revolut account per currency. Pockets and currencies other than CHF, EUR and USD are not imported.
 - UBS statements in PDF form were checked with one real English statement. The German one follows the same rules but is untested, and scanned statements are not read. PDFs from other banks are only archived.
 - A bill counts as paid if the full amount went to a company with a matching name. Instalments, and bills paid in cash or through someone else, have to be marked by hand. Bills more than half a year overdue are listed separately, because most of them were paid before the app was used.
+- Payment files follow the Swiss Payment Standards 2025 (guideline 2.2) and have not been checked against the official schema or uploaded to a bank yet, so start with one small bill. They cover CHF and EUR payments to Swiss and Liechtenstein accounts. Payments due on a weekend are moved to the Friday before, but public holidays are not known. The app cannot tell whether a bill is also paid by direct debit or eBill.
+- Without a QR code, a bill can only be paid if exactly one account number is printed on it. Compare it before you approve the payment.
 - A transfer between Revolut and another bank is recognised by the amount and the name. If your name is written differently at the two banks, it counts as money in and money out.
 - Bank alert emails can be read from `.eml` files, but there is no live mailbox connection.
 - The policies of a family are told apart by lines that begin with "Policen-Nr.". The name of each person is read from the address line below it.
@@ -138,7 +141,6 @@ CI also compiles and tests the COBOL programs, runs the storage tests against Po
 ## Next steps
 
 - Portfolio view next to the bank accounts
-- Payment file (pain.001) for e-banking from the open bills
 - Second login step with a code from an authenticator app
 - Separate users
 - Live mailbox import

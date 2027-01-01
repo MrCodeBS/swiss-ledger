@@ -98,7 +98,8 @@ function readVat(lines: readonly string[], totalMinor: bigint): { subtotalMinor:
     return { subtotalMinor: subtotals[subtotals.length - 1], vatMinor: vatSum };
 }
 
-function readQr(text: string): { payload: SwissQrBillPayload | null; printed: string } {
+/** The data of the QR code, and the text without it. */
+export function readQr(text: string): { payload: SwissQrBillPayload | null; printed: string } {
     const normalized = text.replaceAll('\r\n', '\n');
     const raw = findEmbeddedQrBillPayload(normalized);
     if (!raw) return { payload: null, printed: normalized };
@@ -107,6 +108,11 @@ function readQr(text: string): { payload: SwissQrBillPayload | null; printed: st
     } catch {
         return { payload: null, printed: normalized };
     }
+}
+
+/** Swiss account numbers printed on the document, right or wrong, without those in the QR code. */
+export function printedSwissIbans(text: string): string[] {
+    return Array.from(readQr(text).printed.matchAll(SWISS_IBAN), (m) => normalizeIban(m[0]));
 }
 
 export function invoiceIdFor(asn: number): string {

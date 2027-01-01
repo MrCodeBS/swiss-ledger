@@ -64,6 +64,8 @@ export interface DmsDocument {
     /** What someone chose for a bill. Null leaves it to the app. */
     paymentStatus?: BillStatus | null;
     paidOn?: string | null;
+    /** When the bill was last put into a payment file. */
+    paymentFileOn?: string | null;
 }
 
 export interface DmsIngestResult {

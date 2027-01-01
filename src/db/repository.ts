@@ -31,6 +31,7 @@ export interface DocumentMetadataPatch {
     guessed?: GuessedField[];
     paymentStatus?: BillStatus | null;
     paidOn?: string | null;
+    paymentFileOn?: string | null;
 }
 
 export interface StoredAccount {

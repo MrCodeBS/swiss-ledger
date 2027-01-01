@@ -23,6 +23,7 @@ build:
 	$(COBC) $(COBOL_FLAGS) -o $(BIN_DIR)/running_balance src/running_balance.cbl
 	$(COBC) $(COBOL_FLAGS) -o $(BIN_DIR)/running_costs src/running_costs.cbl
 	$(COBC) $(COBOL_FLAGS) -o $(BIN_DIR)/open_bills src/open_bills.cbl
+	$(COBC) $(COBOL_FLAGS) -o $(BIN_DIR)/payment_check src/payment_check.cbl
 
 install: build
 	install -m 0755 $(BIN_DIR)/qr_mod10 /usr/local/bin/qr_mod10
@@ -40,6 +41,7 @@ install: build
 	install -m 0755 $(BIN_DIR)/running_balance /usr/local/bin/running_balance
 	install -m 0755 $(BIN_DIR)/running_costs /usr/local/bin/running_costs
 	install -m 0755 $(BIN_DIR)/open_bills /usr/local/bin/open_bills
+	install -m 0755 $(BIN_DIR)/payment_check /usr/local/bin/payment_check
 
 test: build
 	bash test/run_tests.sh

@@ -25,7 +25,7 @@ const KNOWN_BANKS: Array<[string, RegExp]> = [
 /** Banks the list does not know, such as "Musterische Kantonalbank" or "Sparkasse Muster". */
 const OTHER_BANK = /kantonalbank|banque cantonale|\bsparkasse\b|\b(?:privat|regional)?bank (?:AG|SA)\b/i;
 
-const BANK_NAMES: Record<BankId, string> = {
+export const BANK_NAMES: Record<BankId, string> = {
     zkb: 'Zürcher Kantonalbank',
     ubs: 'UBS',
     postfinance: 'PostFinance',

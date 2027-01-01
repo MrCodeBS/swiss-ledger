@@ -1,20 +1,38 @@
 import { parseDecimalToMinor } from '../domain/money.ts';
 import { validateQrrReference } from '../domain/qr-mod10.ts';
-import { normalizeIban, validateIbanMod97 } from '../domain/swiss-validators.ts';
+import { normalizeIban, validateCreditorReference, validateIbanMod97 } from '../domain/swiss-validators.ts';
 import type { Currency } from '../domain/types.ts';
+
+export interface PostalAddress {
+    street: string;
+    building: string;
+    postCode: string;
+    town: string;
+    country: string;
+}
 
 export interface SwissQrBillPayload {
     iban: string;
     ibanValid: boolean;
     creditorName: string;
     creditorCity: string;
+    creditorAddress: PostalAddress;
     amountMinor: bigint;
+    /** The bill leaves the amount to the payer. */
+    amountOpen: boolean;
     currency: Currency;
     debtorName: string | null;
     referenceType: 'QRR' | 'SCOR' | 'NON';
     reference: string | null;
     referenceValid: boolean | null;
     unstructuredMessage: string | null;
+}
+
+/** Older bills use two address lines (type K), the second with the post code and town. */
+function readAddress(type: string, [first, second, postCode, town, country]: string[]): PostalAddress {
+    if (type !== 'K') return { street: first, building: second, postCode, town, country };
+    const place = /^(?:[A-Z]{1,2}-)?(\d{4,5})\s+(.+)$/.exec(second);
+    return { street: first, building: '', postCode: place?.[1] ?? '', town: place?.[2] ?? '', country };
 }
 
 /**
@@ -29,6 +47,7 @@ export function parseSwissQrBillPayload(rawText: string): SwissQrBillPayload {
     const iban = normalizeIban(lines[3] ?? '');
     const creditorName = (lines[5] ?? '').trim();
     const creditorCity = (lines[9] ?? '').trim();
+    const creditorAddress = readAddress((lines[4] ?? '').trim(), [6, 7, 8, 9, 10].map((i) => (lines[i] ?? '').trim()));
     const amountStr = (lines[18] ?? '0.00').trim();
     const ccyRaw = (lines[19] ?? 'CHF').trim().toUpperCase();
     if (ccyRaw !== 'CHF' && ccyRaw !== 'EUR' && ccyRaw !== 'USD') {
@@ -47,7 +66,7 @@ export function parseSwissQrBillPayload(rawText: string): SwissQrBillPayload {
     if (reference && referenceType === 'QRR') {
         referenceValid = validateQrrReference(reference).valid;
     } else if (reference && referenceType === 'SCOR') {
-        referenceValid = reference.startsWith('RF');
+        referenceValid = validateCreditorReference(reference);
     }
 
     return {
@@ -55,7 +74,9 @@ export function parseSwissQrBillPayload(rawText: string): SwissQrBillPayload {
         ibanValid: validateIbanMod97(iban),
         creditorName,
         creditorCity,
+        creditorAddress,
         amountMinor: amountStr.length > 0 ? parseDecimalToMinor(amountStr) : 0n,
+        amountOpen: amountStr.length === 0,
         currency: ccyRaw,
         debtorName: debtorNameRaw.length > 0 ? debtorNameRaw : null,
         referenceType,

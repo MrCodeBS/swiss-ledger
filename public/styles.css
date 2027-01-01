@@ -657,7 +657,8 @@ dialog::backdrop {
     gap: 5px;
 }
 
-.field label {
+.field label,
+.field-name {
     font-size: 0.72rem;
     font-weight: 600;
     letter-spacing: 0.06em;
@@ -1095,6 +1096,53 @@ dialog::backdrop {
     flex-wrap: wrap;
     gap: 6px;
     margin-top: 4px;
+}
+
+.bill-choice {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    cursor: pointer;
+}
+
+.bill-choice input {
+    width: 18px;
+    height: 18px;
+    margin: 0;
+    accent-color: var(--accent);
+}
+
+.bill-hint {
+    grid-column: 1 / -1;
+    color: var(--ink-2);
+    font-size: 0.75rem;
+}
+
+.pay-form {
+    display: grid;
+    gap: 12px;
+    justify-items: start;
+    margin-top: 14px;
+    padding: 14px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+}
+
+.pay-form.hidden {
+    display: none;
+}
+
+.pay-form .field {
+    width: 100%;
+    max-width: 420px;
+}
+
+.pay-choices {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    font-size: 0.85rem;
 }
 
 .bill-group {

@@ -83,7 +83,8 @@ CREATE TABLE IF NOT EXISTS documents (
     deleted_at TEXT,
     guessed TEXT,
     payment_status TEXT,
-    paid_on TEXT
+    paid_on TEXT,
+    payment_file_on TEXT
 );
 
 CREATE TABLE IF NOT EXISTS deleted_documents (
@@ -218,6 +219,9 @@ export class SqliteVaultRepository implements VaultRepository {
         }
         if (!cols.some((c) => c.name === 'payment_status')) {
             this.db.exec('ALTER TABLE documents ADD COLUMN payment_status TEXT; ALTER TABLE documents ADD COLUMN paid_on TEXT;');
+        }
+        if (!cols.some((c) => c.name === 'payment_file_on')) {
+            this.db.exec('ALTER TABLE documents ADD COLUMN payment_file_on TEXT;');
         }
         const checkCols = this.db.prepare('PRAGMA table_info(invoice_decisions)').all() as Array<{ name: string }>;
         if (!checkCols.some((c) => c.name === 'unchecked')) {
@@ -572,7 +576,7 @@ export class SqliteVaultRepository implements VaultRepository {
 
         db.prepare(
             `UPDATE documents SET doc_type = ?, correspondent = ?, tags_json = ?, storage_path = ?,
-                doc_date = ?, currency = ?, amount_minor = ?, guessed = ?, payment_status = ?, paid_on = ? WHERE asn = ?`,
+                doc_date = ?, currency = ?, amount_minor = ?, guessed = ?, payment_status = ?, paid_on = ?, payment_file_on = ? WHERE asn = ?`,
         ).run(
             nextType,
             nextSender,
@@ -584,6 +588,7 @@ export class SqliteVaultRepository implements VaultRepository {
             (patch.guessed ?? existing.guessed)?.join(',') ?? null,
             (patch.paymentStatus === undefined ? existing.paymentStatus : patch.paymentStatus) ?? null,
             (patch.paidOn === undefined ? existing.paidOn : patch.paidOn) ?? null,
+            (patch.paymentFileOn === undefined ? existing.paymentFileOn : patch.paymentFileOn) ?? null,
             asn,
         );
 
@@ -864,6 +869,7 @@ interface DocRow {
     guessed?: string | null;
     payment_status?: string | null;
     paid_on?: string | null;
+    payment_file_on?: string | null;
 }
 
 function rowToDmsDoc(row: DocRow): DmsDocument {
@@ -885,5 +891,6 @@ function rowToDmsDoc(row: DocRow): DmsDocument {
         guessed: parseGuessed(row.guessed),
         paymentStatus: (row.payment_status ?? null) as BillStatus | null,
         paidOn: row.paid_on ?? null,
+        paymentFileOn: row.payment_file_on ?? null,
     };
 }
